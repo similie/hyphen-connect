@@ -83,6 +83,8 @@
 
 // For code that also has to build with a version before 1.3.0.
 #define HYPHEN_CONNECT_RECEIPTS 1
+// The same, before 1.4.0: setup() takes the version of your software.
+#define HYPHEN_CONNECT_SOFTWARE_VERSION 1
 
 class HyphenConnect
 {
@@ -91,7 +93,9 @@ class HyphenConnect
 public:
     HyphenConnect(ConnectionType mode = ConnectionType::CELLULAR_ONLY);
 
-    bool setup(int logLevel = LOG_LEVEL_SILENT);
+    // softwareVersion is the version of your own software, such as "1.2.0". When it
+    // is given, every registration tells the server.
+    bool setup(int logLevel = LOG_LEVEL_SILENT, const char *softwareVersion = nullptr);
     void loop();
     bool ready();
     // These just forward directly to manager

@@ -271,6 +271,10 @@ String SubscriptionManager::buildRegistryPayload()
     JsonArray varArray = doc["variables"].to<JsonArray>();
     doc["functionCount"] = functionCount;
     doc["variableCount"] = variableCount;
+    if (softwareVersion.length() > 0)
+    {
+        doc["meta"]["version"] = softwareVersion;
+    }
     for (int i = 0; i < functionCount; i++)
     {
         funArray.add(functionTopics[i]);

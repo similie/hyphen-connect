@@ -70,7 +70,9 @@ int sendTickerValuePlusOne(const char *params)
 void setup()
 {
 
-    while (!hyphen.setup(LOG_LEVEL_VERBOSE))
+    // the version of your own software is optional. With it, every registration
+    // has it in "meta", so your server knows what runs on the device
+    while (!hyphen.setup(LOG_LEVEL_VERBOSE, "1.0.0"))
         ;
     hyphen.subscribe("Hy/Post/Config", [](const char *topic, const char *payload)
                      {

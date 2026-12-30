@@ -123,6 +123,18 @@ void test_buildRegistryPayload_manifest_shape() {
   TEST_ASSERT_EQUAL_size_t(1, doc["variables"].as<JsonArray>().size());
 }
 
+void test_registration_tells_the_software_version_when_it_is_known() {
+  FakeProcessor proc;
+  SubscriptionManager mgr(proc);
+  JsonDocument doc;
+  deserializeJson(doc, mgr.buildRegistryPayload().c_str());
+  TEST_ASSERT_TRUE(doc["meta"].isNull());
+
+  mgr.setSoftwareVersion("1.2.0");
+  deserializeJson(doc, mgr.buildRegistryPayload().c_str());
+  TEST_ASSERT_EQUAL_STRING("1.2.0", doc["meta"]["version"].as<const char*>());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_runVariable_int_payload_shape);
@@ -132,5 +144,6 @@ int main(int, char**) {
   RUN_TEST(test_runFunction_invokes_callback_and_returns_value);
   RUN_TEST(test_runFunction_unknown_returns_empty);
   RUN_TEST(test_buildRegistryPayload_manifest_shape);
+  RUN_TEST(test_registration_tells_the_software_version_when_it_is_known);
   return UNITY_END();
 }

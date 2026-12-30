@@ -93,6 +93,8 @@ public:
     // Pure: builds the function/variable registration manifest JSON published to
     // the cloud (cataloging only). Extracted so it can be asserted without I/O.
     String buildRegistryPayload();
+    // Of the software that uses this library. Empty is not told.
+    void setSoftwareVersion(const String &version) { softwareVersion = version; }
 
 #ifdef HYPHEN_NATIVE_TEST
     // Test seams: the real registration flow is driven by hardware Tickers
@@ -106,6 +108,7 @@ private:
     Ticker tick;
     Ticker tock;
     const String deviceId = String(DEVICE_PUBLIC_ID);
+    String softwareVersion;
     bool readySend = false;
     bool checkReady = false;
     bool subscriptionDone = false;

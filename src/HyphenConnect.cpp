@@ -68,10 +68,14 @@ bool HyphenConnect::resume()
     return processor.init();
 }
 
-bool HyphenConnect::setup(int logLevel)
+bool HyphenConnect::setup(int logLevel, const char *softwareVersion)
 {
 
     loggingLevel = logLevel;
+    if (softwareVersion != nullptr)
+    {
+        manager.setSoftwareVersion(softwareVersion);
+    }
 
     if (!initialSetup)
     {
