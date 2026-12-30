@@ -1,6 +1,7 @@
 .pio
 .vscode
 platformio.ini
+!tests-native/platformio.ini
 partitions.csv
 data
 .DS_Store

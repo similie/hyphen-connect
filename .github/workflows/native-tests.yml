@@ -19,8 +19,9 @@ jobs:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          key: pio-${{ runner.os }}-${{ hashFiles('tests-native/platformio.ini') }}
       - name: Install PlatformIO
         run: pip install --upgrade platformio
       - name: Run native unit tests
+        working-directory: tests-native
         run: pio test -e native
