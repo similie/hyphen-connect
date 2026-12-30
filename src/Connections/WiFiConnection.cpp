@@ -1,7 +1,8 @@
 #include "connections/WiFiConnection.h"
 
-WiFiConnection::WiFiConnection() : networkCount(0), connected(false)
+WiFiConnection::WiFiConnection() : connected(false)
 {
+    networksLock = xSemaphoreCreateMutex();
 }
 
 WiFiConnection::WiFiConnection(const char *ssid, const char *password) : WiFiConnection()
@@ -20,70 +21,18 @@ bool WiFiConnection::powerSave(bool on)
     return true;
 }
 
-// Add a new network and save to preferences
+// Add a new network and save to preferences. It is the first one to be tried.
 bool WiFiConnection::addNetwork(const char *ssid, const char *password)
 {
-
-    Log.notice(F("Adding network SSID: %s" CR), ssid);
-    // Check if the network is already in the list
-    for (int i = 0; i < networkCount; i++)
+    xSemaphoreTake(networksLock, portMAX_DELAY);
+    const bool added = networks.add(ssid, password);
+    if (added)
     {
-        if (strcmp(networks[i].ssid, ssid) == 0)
-        { // Check if SSID already exists
-            strncpy(networks[i].password, password, sizeof(networks[i].password) - 1);
-            saveNetworks(); // Save changes to preferences
-            Log.notice(F("Updated network %s" CR), ssid);
-            return true;
-        }
+        networksChanged = networksChanged + 1;
     }
-
-    // Add a new network if SSID does not exist and there's room in the array
-    if (networkCount < 10)
-    {
-        strncpy(networks[networkCount].ssid, ssid, sizeof(networks[networkCount].ssid) - 1);
-        strncpy(networks[networkCount].password, password, sizeof(networks[networkCount].password) - 1);
-        networkCount++;
-        saveNetworks(); // Save changes to preferences
-        Log.notice(F("Added new network %s" CR), ssid);
-        return true;
-    }
-    else
-    {
-        Log.warningln("Network limit reached (10). Cannot add more networks.");
-        return false;
-    }
-}
-
-// Load WiFi networks from non-volatile storage
-void WiFiConnection::loadNetworks()
-{
-    networkCount = preferences.getInt("networkCount", 0);
-    Log.notice(F("Loaded %d networks" CR), networkCount);
-    for (int i = 0; i < networkCount; i++)
-    {
-        String ssidKey = "ssid" + String(i);
-        String passKey = "pass" + String(i);
-        String ssid = preferences.getString(ssidKey.c_str(), "");
-        String password = preferences.getString(passKey.c_str(), "");
-        if (ssid.length() > 0 && password.length() > 0)
-        {
-            strncpy(networks[i].ssid, ssid.c_str(), sizeof(networks[i].ssid) - 1);
-            strncpy(networks[i].password, password.c_str(), sizeof(networks[i].password) - 1);
-        }
-    }
-}
-
-// Save WiFi networks to non-volatile storage
-void WiFiConnection::saveNetworks()
-{
-    preferences.putInt("networkCount", networkCount);
-    for (int i = 0; i < networkCount; i++)
-    {
-        String ssidKey = "ssid" + String(i);
-        String passKey = "pass" + String(i);
-        preferences.putString(ssidKey.c_str(), networks[i].ssid);
-        preferences.putString(passKey.c_str(), networks[i].password);
-    }
+    xSemaphoreGive(networksLock);
+    Log.notice(added ? F("Saved network %s" CR) : F("Can't save network %s" CR), ssid);
+    return added;
 }
 
 // Initialize WiFi in station mode
@@ -94,13 +43,11 @@ bool WiFiConnection::init()
     {
         preferencesInitialized = true;
         preferences.begin("wifi_config", false);
-        if (ssid && password)
-        {
-            addNetwork(ssid, password);
-        }
+        xSemaphoreTake(networksLock, portMAX_DELAY);
+        networks.begin(preferences, ssid, password);
+        xSemaphoreGive(networksLock);
     }
     on();
-    loadNetworks();
     return connect();
 }
 
@@ -112,28 +59,40 @@ bool WiFiConnection::connect()
     {
         return true;
     }
-    Log.notice(F("We have these networks %d" CR), networkCount);
-    for (int i = 0; i < networkCount; i++)
+    Log.notice(F("We have these networks %d" CR), networks.count());
+    uint32_t seen = networksChanged;
+    for (int i = 0; i < networks.count(); i++)
     {
-        Log.notice(F("Connecting to %s" CR), networks[i].ssid);
+        xSemaphoreTake(networksLock, portMAX_DELAY);
+        const hyphen::wifi::Network network = networks.at(i);
+        xSemaphoreGive(networksLock);
+        Log.notice(F("Connecting to %s" CR), network.ssid);
 
-        WiFi.begin(networks[i].ssid, networks[i].password);
+        WiFi.begin(network.ssid, network.password);
         unsigned long startAttemptTime = millis();
         // Wait up to 10 seconds for connection
-        while (WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < 10000)
+        while (WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < 10000 && seen == networksChanged)
         {
             coreDelay(100);
+        }
+        if (seen != networksChanged)
+        {
+            // Somebody just added one. It is the first now, so start over.
+            seen = networksChanged;
+            WiFi.disconnect();
+            i = -1;
+            continue;
         }
 
         if (WiFi.status() == WL_CONNECTED)
         {
             connected = true;
-            Log.notice(F("Connected to %s" CR), networks[i].ssid);
+            Log.notice(F("Connected to %s" CR), network.ssid);
             return true;
         }
         else
         {
-            Log.notice(F("Failed to connect to %s" CR), networks[i].ssid);
+            Log.notice(F("Failed to connect to %s" CR), network.ssid);
         }
     }
     coreDelay(10000);
