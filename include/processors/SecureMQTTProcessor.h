@@ -6,6 +6,7 @@
 #include "managers/HealthCheck.h"
 #include "Managers.h"
 #include "Processor.h"
+#include "Receipts.h"
 #include <freertos/semphr.h>
 // #define free esp_mbedtls_mem_free
 
@@ -42,6 +43,12 @@ extern const uint8_t _binary_src_certs_private_key_pem_end[] asm("_binary_src_ce
 #define MAINTENANCE_LOCKUP_THRESHOLD_MS MQTT_KEEP_ALIVE_INTERVAL * 2 * 1000
 #endif
 
+// How long to wait for the broker to confirm a message. After that the connection
+// counts as dead and is built again.
+#ifndef MQTT_RECEIPT_TIMEOUT_MS
+#define MQTT_RECEIPT_TIMEOUT_MS 20000
+#endif
+
 #ifndef QOS_MQTT
 #define QOS_MQTT 0
 #endif
@@ -57,6 +64,7 @@ public:
     bool isConnected();
     bool publish(const char *, const char *);
     bool publish(const char *topic, uint8_t *, size_t);
+    bool publishConfirmed(const char *topic, uint8_t *, size_t) override;
     bool subscribe(const char *, std::function<void(const char *, const char *)>);
     bool unsubscribe(const char *);
     bool init();
@@ -112,6 +120,7 @@ private:
     const uint8_t MAX_CONNECTION_ATTEMPTS = 5;
     Connection &connection;
     PubSubClient mqttClient;
+    hyphen::receipts::WatchedClient watched;
 #ifndef INSECURE_MQTT
     SecureClient *secureClient = nullptr;
 #else

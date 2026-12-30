@@ -73,9 +73,9 @@ bool SecureMQTTProcessor::attachServer()
     mqttClient
         .setServer(MQTT_IOT_ENDPOINT, MQTT_IOT_PORT)
 #ifndef INSECURE_MQTT
-        .setClient(*secureClient)
+        .setClient(watched.watch(*secureClient))
 #else
-        .setClient(*client)
+        .setClient(watched.watch(*client))
 #endif
         .setKeepAlive(KEEP_ALIVE)
 
@@ -492,6 +492,49 @@ bool SecureMQTTProcessor::publish(const char *topic, uint8_t *buf, size_t length
     bool published = mqttClient.publish(topic, buf, length);
     processing = false;
     return published;
+}
+
+/**
+ * @brief push a message and wait until the broker confirms it (QoS 1)
+ *
+ * publish() returns true once the network took the message, and on a connection
+ * that died unnoticed it goes on doing so for minutes. This only returns true for
+ * a message that arrived. Without an answer the connection is closed, so that the
+ * next loop() builds a new one. The message may have arrived all the same: send it
+ * again with the same id, so that the server can tell.
+ *
+ * @return true - if the broker has the message
+ */
+bool SecureMQTTProcessor::publishConfirmed(const char *topic, uint8_t *buf, size_t length)
+{
+    if (loopEvent)
+    {
+        // Called while a message is being handled. Reading on here would overwrite it.
+        return publish(topic, buf, length);
+    }
+    if (!preProcesss())
+    {
+        return false;
+    }
+    const uint32_t before = watched.count();
+    const bool sent = mqttClient.publish(topic, buf, length, MQTT_QOS1, false);
+    const unsigned long started = millis();
+    bool alive = sent;
+    while (alive && watched.count() == before && millis() - started < MQTT_RECEIPT_TIMEOUT_MS)
+    {
+        loopEvent = true;
+        alive = mqttClient.loop();
+        loopEvent = false;
+        coreDelay(10);
+    }
+    processing = false;
+    const bool confirmed = sent && watched.count() != before;
+    if (sent && !confirmed)
+    {
+        Log.warningln("[diag] no receipt after %lu ms, closing the connection", millis() - started);
+        stop();
+    }
+    return confirmed;
 }
 
 /**

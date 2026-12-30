@@ -80,6 +80,7 @@ public:
     bool maintain();
     bool publishTopic(String topic, String payload);
     bool publishTopic(const char *topic, uint8_t *buf, size_t length);
+    bool publishConfirmed(const char *topic, uint8_t *buf, size_t length);
     bool isConnected();
     void setLastAlive() { lastAlive = millis(); }
     void variable(const char *name, int *var);

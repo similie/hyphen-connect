@@ -158,6 +158,21 @@ bool HyphenConnect::publishTopic(const char *topic, uint8_t *buf, size_t length)
     return manager.publishTopic(topic, buf, length);
 }
 
+bool HyphenConnect::publishConfirmed(const char *topic, uint8_t *buf, size_t length)
+{
+#ifdef HYPHEN_THREADED
+    if (!runner.ready())
+    {
+        return false;
+    }
+#endif
+    if (!connectedOn)
+    {
+        return false;
+    }
+    return manager.publishConfirmed(topic, buf, length);
+}
+
 void HyphenConnect::function(const char *name,
                              std::function<int(const char *)> fn)
 {

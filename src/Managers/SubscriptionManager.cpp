@@ -257,6 +257,12 @@ bool SubscriptionManager::publishTopic(const char *topic, uint8_t *buf, size_t l
     return processor.publish(topic, buf, length);
 }
 
+bool SubscriptionManager::publishConfirmed(const char *topic, uint8_t *buf, size_t length)
+{
+    Log.noticeln("Publishing to %s with length %d, waiting for the receipt", topic, length);
+    return processor.publishConfirmed(topic, buf, length);
+}
+
 String SubscriptionManager::buildRegistryPayload()
 {
     JsonDocument doc;

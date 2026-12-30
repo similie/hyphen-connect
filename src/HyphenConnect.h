@@ -81,6 +81,9 @@
 #include "HyphenRunner.h"
 #endif
 
+// For code that also has to build with a version before 1.3.0.
+#define HYPHEN_CONNECT_RECEIPTS 1
+
 class HyphenConnect
 {
     friend class HyphenRunner;
@@ -96,6 +99,9 @@ public:
     bool unsubscribe(const char *topic);
     bool publishTopic(const String &topic, const String &payload);
     bool publishTopic(const char *, uint8_t *, size_t);
+    // The same, but true only when the broker confirmed the message. It waits for
+    // that, up to MQTT_RECEIPT_TIMEOUT_MS. Don't call it from a callback.
+    bool publishConfirmed(const char *, uint8_t *, size_t);
     void function(const char *name, std::function<int(const char *)> fn);
     void variable(const char *name, int *v);
     void variable(const char *name, long *v);
