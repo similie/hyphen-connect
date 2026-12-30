@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
+#include "WiFiNetworks.h"
 #include "connections/Connection.h"
 /**
  * @brief Concrete SecureClient using ESP32's WiFiClientSecure
@@ -105,14 +106,9 @@ struct NetworkInfo
 class WiFiConnection : public Connection
 {
 private:
-    struct WiFiNetwork
-    {
-        char ssid[32];
-        char password[64];
-    };
-
-    WiFiNetwork networks[10];
-    int networkCount; // Number of networks stored
+    hyphen::wifi::Networks<Preferences> networks;
+    SemaphoreHandle_t networksLock; // connecting runs in a task of its own
+    volatile uint32_t networksChanged = 0;
     const char *ssid = nullptr;
     const char *password = nullptr;
     bool connected = false;
@@ -122,8 +118,6 @@ private:
     WiFiSecureClient secondarySslClient; // new secondary HTTPS client
     Preferences preferences;
     bool preferencesInitialized = false; // Track if preferences have been initialized
-    void loadNetworks();                 // Load networks from storage
-    void saveNetworks();                 // Save networks to storage
 public:
     WiFiConnection();
     WiFiConnection(const char *ssid, const char *password);
