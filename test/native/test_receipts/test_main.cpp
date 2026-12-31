@@ -47,7 +47,8 @@ void test_a_long_message_before_the_receipt() {
 class Scripted : public FakeSecureClient {
  public:
   std::deque<uint8_t> bytes;
-  int available() override { return (int)bytes.size(); }
+  int error = 0;  // what available() says when nothing is left
+  int available() override { return bytes.empty() ? error : (int)bytes.size(); }
   int read() override {
     if (bytes.empty()) return -1;
     const uint8_t byte = bytes.front();
@@ -89,6 +90,31 @@ void test_a_new_connection_starts_clean() {
   TEST_ASSERT_EQUAL_UINT32(1, client.count());
 }
 
+// PubSubClient waited 20 seconds for data that an error code seemed to promise.
+void test_a_connection_that_breaks_has_no_data() {
+  Scripted network;
+  WatchedClient client;
+  client.watch(network);
+  network.bytes = {0xD0, 0};
+  TEST_ASSERT_EQUAL_INT(2, client.available());
+  while (client.read() >= 0) {
+  }
+  network.error = -76;
+  TEST_ASSERT_EQUAL_INT(0, client.available());
+}
+
+// Inside a message the error has to come through, so that reading stops at once.
+void test_a_connection_that_breaks_inside_a_message() {
+  Scripted network;
+  WatchedClient client;
+  client.watch(network);
+  network.bytes = {0x30, 100, 1};
+  while (client.read() >= 0) {
+  }
+  network.error = -76;
+  TEST_ASSERT_EQUAL_INT(-76, client.available());
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_a_receipt_counts_once);
@@ -97,5 +123,7 @@ int main(int, char **) {
   RUN_TEST(test_a_long_message_before_the_receipt);
   RUN_TEST(test_the_client_passes_everything_on);
   RUN_TEST(test_a_new_connection_starts_clean);
+  RUN_TEST(test_a_connection_that_breaks_has_no_data);
+  RUN_TEST(test_a_connection_that_breaks_inside_a_message);
   return UNITY_END();
 }

@@ -23,6 +23,9 @@ class Reader {
     left_ = 0;
   }
 
+  // Not in the middle of a packet.
+  bool between() const { return part_ == Part::TYPE; }
+
   // True for the last byte of a receipt.
   bool take(uint8_t byte) {
     switch (part_) {
@@ -81,7 +84,13 @@ class WatchedClient : public Client {
   size_t write(const uint8_t *buf, size_t size) override {
     return client_ ? client_->write(buf, size) : 0;
   }
-  int available() override { return client_ ? client_->available() : 0; }
+  // When the connection breaks, the TLS clients answer with an error below 0 once.
+  // PubSubClient takes everything but 0 for data, and would wait for it until
+  // MQTT_SOCKET_TIMEOUT, in the main loop. Between two packets it means: nothing.
+  int available() override {
+    const int there = client_ ? client_->available() : 0;
+    return there < 0 && reader_.between() ? 0 : there;
+  }
   int read() override {
     const int byte = client_ ? client_->read() : -1;
     if (byte >= 0) {
