@@ -4,7 +4,9 @@
 // particular iterateCallbacks() (used to re-subscribe every topic on reconnect).
 #include <unity.h>
 
+#include <atomic>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "managers/CommunicationRegistry.h"
@@ -42,6 +44,46 @@ void test_exact_match_registers_and_triggers() {
   reg.triggerCallbacks("Hy/Post/Config", "hello");
   TEST_ASSERT_EQUAL_INT(1, hits);
   TEST_ASSERT_EQUAL_STRING("hello", seenPayload.c_str());
+}
+
+// A callback may remove its own topic, as the one for the time does.
+void test_callback_may_change_the_list() {
+  auto& reg = CommunicationRegistry::getInstance();
+  int hits = 0;
+  reg.registerCallback("Hy/Config/Time", [&](const char*, const char*) {
+    hits++;
+    CommunicationRegistry::getInstance().unregisterCallback("Hy/Config/Time");
+    CommunicationRegistry::getInstance().registerCallback("Hy/Other", noopCb());
+  });
+  reg.triggerCallbacks("Hy/Config/Time", "1");
+  reg.triggerCallbacks("Hy/Config/Time", "2");
+  TEST_ASSERT_EQUAL_INT(1, hits);
+  TEST_ASSERT_TRUE(reg.hasCallback("Hy/Other"));
+}
+
+// The background task subscribes to all topics while the main loop adds and
+// removes some.
+void test_reading_the_list_while_it_changes() {
+  auto& reg = CommunicationRegistry::getInstance();
+  reg.registerCallback("Hy/Always", noopCb());
+  std::atomic<bool> stop{false};
+  std::atomic<int> missed{0};
+  std::thread reader([&]() {
+    while (!stop) {
+      bool found = false;
+      reg.iterateCallbacks([&](const char* topic) {
+        if (std::string(topic) == "Hy/Always") found = true;
+      });
+      if (!found) missed++;
+    }
+  });
+  for (int i = 0; i < 500; i++) {
+    reg.registerCallback("Hy/A/very/long/topic/that/needs/memory/of/its/own", noopCb());
+    reg.unregisterCallback("Hy/A/very/long/topic/that/needs/memory/of/its/own");
+  }
+  stop = true;
+  reader.join();
+  TEST_ASSERT_EQUAL_INT(0, missed.load());
 }
 
 void test_hash_wildcard_matches_prefix() {
@@ -116,6 +158,8 @@ void test_iterate_visits_every_registered_topic() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_exact_match_registers_and_triggers);
+  RUN_TEST(test_callback_may_change_the_list);
+  RUN_TEST(test_reading_the_list_while_it_changes);
   RUN_TEST(test_hash_wildcard_matches_prefix);
   RUN_TEST(test_no_match_does_not_trigger);
   RUN_TEST(test_duplicate_registration_keeps_single_entry);

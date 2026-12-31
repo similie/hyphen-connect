@@ -75,7 +75,11 @@ public:
     bool subscribe(const char *topic, std::function<void(const char *, const char *)> callback);
     bool unsubscribe(const char *topic);
     void function(const char *topic, std::function<int(const char *)> callback);
+    // One round of work, repairs included. False when the connection has to be
+    // built from the beginning.
     bool loop();
+    // The same without the repair, for a caller that has that done elsewhere.
+    Health check();
     bool init(bool sendRegistration = true);
     bool maintain();
     bool publishTopic(String topic, String payload);

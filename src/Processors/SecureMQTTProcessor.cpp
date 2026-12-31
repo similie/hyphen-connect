@@ -115,21 +115,27 @@ bool SecureMQTTProcessor::cleanupDisconnect()
     return false;
 }
 
-bool SecureMQTTProcessor::runMaintenance()
+Health SecureMQTTProcessor::check()
 {
     if (!connection.maintain())
     {
         Log.warningln("[diag] maintain: transport down -> rebuild (heap=%u)", (unsigned)ESP.getFreeHeap());
-        return false;
+        return Health::REBUILD;
     }
     MQTTConnected = mqttClient.connected();
     if (MQTTConnected)
     {
         Log.infoln("[diag] maintain: healthy (heap=%u)", (unsigned)ESP.getFreeHeap());
-        return true;
+        return Health::GOOD;
     }
     Log.warningln("[diag] maintain: MQTT socket down -> reconnect (heap=%u)", (unsigned)ESP.getFreeHeap());
-    return reconnect();
+    return Health::RECONNECT;
+}
+
+bool SecureMQTTProcessor::runMaintenance()
+{
+    const Health health = check();
+    return health == Health::GOOD || (health == Health::RECONNECT && reconnect());
 }
 
 bool SecureMQTTProcessor::maintain()
@@ -338,7 +344,7 @@ bool SecureMQTTProcessor::setupSecureConnection()
     uint8_t i = 0;
     for (; i < MAX_CONNECTION_ATTEMPTS; i++)
     {
-        if (!connection.isConnected())
+        if (!trying || !connection.isConnected())
         {
             return false;
         }

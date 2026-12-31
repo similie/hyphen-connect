@@ -24,7 +24,9 @@ class ConnectionManager : public Connection
 private:
     std::vector<std::unique_ptr<Connection>> connections;
     ConnectionType preferredType;
-    Connection *currentConnection;
+    // The background task changes it while the main loop may ask something. The
+    // connections themselves live as long as the manager, so a copy stays good.
+    Connection *volatile currentConnection;
     bool reconnect();
     bool attemptConnection(Connection &conn);
     void setWiFi();

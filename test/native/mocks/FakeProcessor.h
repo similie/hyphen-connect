@@ -27,6 +27,9 @@ class FakeProcessor : public Processor {
   bool defaultPublish = true;
   bool defaultSubscribe = true;
 
+  bool scripted = false;  // check() answers `health` instead of asking maintain()
+  Health health = Health::GOOD;
+
   // --- recorded interactions ---
   std::vector<std::pair<std::string, std::string>> publishes;  // (topic,payload)
   std::vector<std::string> subscribes;
@@ -57,6 +60,8 @@ class FakeProcessor : public Processor {
     maintainCalls++;
     return pop(maintainScript, defaultMaintain);
   }
+
+  Health check() override { return scripted ? health : Processor::check(); }
 
   bool publish(const char* topic, const char* payload) override {
     publishes.emplace_back(topic ? topic : "", payload ? payload : "");

@@ -327,7 +327,7 @@ bool SubscriptionManager::keepAliveReady()
     return false;
 }
 
-bool SubscriptionManager::loop()
+Health SubscriptionManager::check()
 {
     if (applyRegistration)
     {
@@ -346,13 +346,27 @@ bool SubscriptionManager::loop()
     // up to KEEP_ALIVE_INTERVAL seconds down to a single loop iteration.
     if (!processor.isConnected())
     {
-        return maintain();
+        return Health::RECONNECT;
     }
 
     if (!keepAliveReady())
     {
-        return true;
+        return Health::GOOD;
     }
 
-    return maintain();
+    return processor.check();
+}
+
+bool SubscriptionManager::loop()
+{
+    switch (check())
+    {
+    case Health::GOOD:
+        return true;
+    case Health::RECONNECT:
+        return maintain();
+    case Health::REBUILD:
+        break;
+    }
+    return false;
 }

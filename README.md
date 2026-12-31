@@ -137,6 +137,16 @@ This example demonstrates how to:
 }
 ```
 
+### When the Connection Drops
+
+With `HYPHEN_THREADED`, your `loop()` never waits for a reconnect. As soon as `hyphen.loop()` finds the connection broken, a task on core 0 repairs it, however long that takes, and your code goes on. One attempt to reach a server that doesn't answer can take two minutes.
+
+Until the connection is back, `isConnected()` and `ready()` are false, and `publishTopic()` and `publishConfirmed()` return false at once. Keep what you could not send, and send it again later. A topic that you subscribe to in the meantime is remembered and subscribed to once the connection is there.
+
+`disconnect()` and `connectionOff()` don't wait for an attempt that is under way either. The radio goes off when that attempt is over.
+
+On a cellular connection the regular check of the internet path (`CELLULAR_TEST_INTERVAL_MS`) still runs inside `hyphen.loop()`, because the modem can only do one thing at a time. When the path is dead, that single check can take more than a minute. The repair after it runs in the background.
+
 ### Available Macros
 
 ```cpp
@@ -189,7 +199,7 @@ MQTT_CA_CERTIFICATE_NAME "/root-ca.pem"
 MQTT_DEVICE_CERTIFICATE_NAME "/device-cert.pem"
 MQTT_DEVICE_PRIVATE_KEY_NAME="/private-key.pem"
 FUNCTION_COUNT_MAX 20 // max number of functions that hyphen connect supports
-HYPHEN_THREADED // define only if you want to run startup as a thread on Core 1
+HYPHEN_THREADED // connect, and repair a broken connection, in a task on core 0. See "When the Connection Drops"
 NETWORK_MODE 2
 /* SIM7600 Series
 2 – Automatic

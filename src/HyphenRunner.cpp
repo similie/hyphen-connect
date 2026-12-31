@@ -11,6 +11,9 @@
 #ifndef HYPHEN_RECONNECT_BACKOFF_MAX_MS
 #define HYPHEN_RECONNECT_BACKOFF_MAX_MS 30000
 #endif
+
+using hyphen::keeper::Step;
+
 HyphenRunner &HyphenRunner::get()
 {
     static HyphenRunner inst;
@@ -21,176 +24,192 @@ HyphenRunner::HyphenRunner()
 {
 }
 
-void HyphenRunner::startRunnerTask()
+void HyphenRunner::begin(HyphenConnect *hc)
 {
-    runConnection = true;
-    coreDelay(500);
-    xTaskCreatePinnedToCore(taskEntry,
-                            "HyphenRunner",
-                            allocatedStack / sizeof(StackType_t),
-                            this,
-                            tskIDLE_PRIORITY + 1,
-                            &loopHandle,
-                            0);
+    hyphen = hc;
+    hyphen->processor.keepTrying(true);
+    if (keeper.want())
+    {
+        startTask();
+    }
+}
+
+bool HyphenRunner::end()
+{
+    if (hyphen != nullptr)
+    {
+        hyphen->processor.keepTrying(false);
+    }
+    return keeper.drop();
 }
 
 bool HyphenRunner::ready()
 {
-    return hyphen->connectedOn && connectionStarted;
+    return hyphen != nullptr && hyphen->connectedOn && keeper.ready();
 }
+
+bool HyphenRunner::settle(unsigned long timeoutMs)
+{
+    const unsigned long started = millis();
+    while (keeper.working())
+    {
+        if (millis() - started >= timeoutMs)
+        {
+            return false;
+        }
+        coreDelay(20);
+    }
+    return true;
+}
+
+/**
+ * The main loop's part: send, receive, and notice when something is wrong. The
+ * repair is the task's part. One attempt to reach a server that doesn't answer
+ * takes up to two minutes, and there are several in a row; done here, the device
+ * would measure nothing in all that time.
+ */
 void HyphenRunner::loop()
 {
-    if (!ready())
+    if (!ready() || hyphen->isPaused())
     {
         return;
     }
-    processorLoops();
-}
-
-void HyphenRunner::processorLoops()
-{
-    if (!connectionStarted || hyphen->isPaused())
+    const Health health = hyphen->manager.check();
+    if (health == Health::GOOD)
     {
         return;
     }
-    if (hyphen->manager.loop())
+    if (keeper.broken(health == Health::RECONNECT))
     {
-        return;
+        Log.infoln(F("[Runner] the connection is broken, repairing it in the background"));
+        startTask();
     }
-    Log.infoln(F("[Runner] processorLoops detected connection issue, rebuilding..."));
-    rebuildConnection();
 }
 
-void HyphenRunner::begin()
+void HyphenRunner::startTask()
 {
-    connectionStarted = false;
-    startRunnerTask();
-    coreDelay(300);
-}
-
-void HyphenRunner::begin(HyphenConnect *hc)
-{
-    hyphen = hc;
-    begin();
-}
-
-void HyphenRunner::stop()
-{
-    if (!loopHandle)
+    const BaseType_t created = xTaskCreatePinnedToCore(taskEntry,
+                                                       "HyphenRunner",
+                                                       allocatedStack / sizeof(StackType_t),
+                                                       this,
+                                                       tskIDLE_PRIORITY + 1,
+                                                       nullptr,
+                                                       0);
+    if (created != pdPASS)
     {
-        return;
+        // Too little memory for a task. Late is better than never.
+        Log.errorln(F("[Runner] no memory for the task, connecting in the main loop"));
+        work();
     }
-    TaskHandle_t me = xTaskGetCurrentTaskHandle();
-
-    if (me == loopHandle)
-    {
-        // we’re _inside_ the runner, so delete ourselves
-        loopHandle = nullptr;
-        vTaskDelete(NULL);
-        return;
-    }
-
-    // another task is tearing us down
-    TaskHandle_t h = loopHandle;
-    loopHandle = nullptr;
-    vTaskDelete(h);
-}
-
-void HyphenRunner::restart(HyphenConnect *hc)
-{
-    stop();
-    begin(hc);
 }
 
 void HyphenRunner::taskEntry(void *pv)
 {
-    static_cast<HyphenRunner *>(pv)->runTask();
+    static_cast<HyphenRunner *>(pv)->work();
+    vTaskDelete(NULL);
 }
 
-bool HyphenRunner::initManager()
+void HyphenRunner::work()
 {
-    if (connectionStarted)
+    for (;;)
+    {
+        const Step step = keeper.next();
+        bool worked = true;
+        switch (step)
+        {
+        case Step::REPAIR:
+            worked = repair();
+            break;
+        case Step::CONNECT:
+            worked = bringUp();
+            break;
+        case Step::TEAR_DOWN:
+            tearDown();
+            break;
+        case Step::END:
+            // from here on the connection belongs to the main loop
+            return;
+        }
+        keeper.done(step, worked);
+    }
+}
+
+bool HyphenRunner::repair()
+{
+    const unsigned long started = millis();
+    if (!hyphen->manager.maintain())
     {
         return false;
     }
-    unsigned long bringupStart = millis();
-    while (!hyphen->manager.isConnected() && runConnection)
+    isUp(started);
+    return true;
+}
+
+void HyphenRunner::waitBeforeRetry(const char *what)
+{
+    unsigned long left = hyphen::backoff::delayMs(
+        hyphen->getConnectAttempts(), HYPHEN_RECONNECT_BACKOFF_BASE_MS,
+        HYPHEN_RECONNECT_BACKOFF_MAX_MS);
+    Log.infoln(F("[Runner] %s failed, retry in %lu ms"), what, left);
+    while (left > 0 && keeper.wanted())
+    {
+        const unsigned long part = left < 100 ? left : 100;
+        coreDelay(part);
+        left -= part;
+    }
+    hyphen->incrementConnectAttempts();
+}
+
+// Goes on until it is connected, or until nobody wants it any more.
+bool HyphenRunner::bringUp()
+{
+    const unsigned long started = millis();
+    while (keeper.wanted() && !hyphen->manager.isConnected())
     {
         hyphen->incrementConnectAttempts();
-        while (!hyphen->connection.isConnected() && !hyphen->connection.init() && runConnection)
+        while (keeper.wanted() && !hyphen->connection.isConnected() && !hyphen->connection.init())
         {
-            unsigned long backoff = hyphen::backoff::delayMs(
-                hyphen->getConnectAttempts(), HYPHEN_RECONNECT_BACKOFF_BASE_MS,
-                HYPHEN_RECONNECT_BACKOFF_MAX_MS);
-            Log.infoln(F("[Runner] connection::init() failed, retry in %lu ms"), backoff);
-            coreDelay(backoff);
-            hyphen->incrementConnectAttempts();
+            waitBeforeRetry("connection::init()");
         }
         coreDelay(500);
-        Log.infoln(F("[Runner] connection::init() succeeded"));
-        while (hyphen->connection.isConnected() && !hyphen->manager.init(sendRegistration) && runConnection)
+        while (keeper.wanted() && hyphen->connection.isConnected() && !hyphen->manager.init(sendRegistration))
         {
-            unsigned long backoff = hyphen::backoff::delayMs(
-                hyphen->getConnectAttempts(), HYPHEN_RECONNECT_BACKOFF_BASE_MS,
-                HYPHEN_RECONNECT_BACKOFF_MAX_MS);
-            Log.infoln(F("[Runner] manager::init() failed, retry in %lu ms"), backoff);
-            coreDelay(backoff);
-            hyphen->incrementConnectAttempts();
+            waitBeforeRetry("manager::init()");
             if (!hyphen->connection.maintain())
             {
                 hyphen->connection.off();
                 break;
             }
         }
-        Log.infoln(F("[Runner] manager::init() succeeded"));
     }
-
-    if (runConnection)
+    if (!keeper.wanted())
     {
-        Log.noticeln("[diag] connection established in %lu ms (heap=%u)",
-                     millis() - bringupStart, (unsigned)ESP.getFreeHeap());
-        hyphen->resetConnectAttempts();
-        connectionStarted = true;
-#ifndef HYPHEN_REREGISTER_ON_RECONNECT
-        // Default: the cloud catalog manifest is published once on first connect
-        // and not resent on reconnect. Define HYPHEN_REREGISTER_ON_RECONNECT to
-        // re-publish it every time the device re-establishes its MQTT session.
-        sendRegistration = false;
-#endif
+        return false;
     }
-
-    hyphen->manager.setLastAlive();
+    hyphen->resetConnectAttempts();
+#ifndef HYPHEN_REREGISTER_ON_RECONNECT
+    // Default: the cloud catalog manifest is published once on first connect
+    // and not resent on reconnect. Define HYPHEN_REREGISTER_ON_RECONNECT to
+    // re-publish it every time the device re-establishes its MQTT session.
+    sendRegistration = false;
+#endif
+    isUp(started);
     return true;
 }
 
-void HyphenRunner::rebuildConnection()
+void HyphenRunner::isUp(unsigned long since)
 {
-    Log.warningln("[diag] rebuild: tearing down + power-cycling (attempts=%u heap=%u)",
+    Log.noticeln("[diag] connection established in %lu ms (heap=%u, stack left=%u)",
+                 millis() - since, (unsigned)ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    hyphen->manager.setLastAlive();
+}
+
+void HyphenRunner::tearDown()
+{
+    Log.warningln("[diag] tearing down + power-cycling (attempts=%u heap=%u)",
                   hyphen->getConnectAttempts(), (unsigned)ESP.getFreeHeap());
-    Log.infoln(F("[Runner] rebuilding connection..."));
-    breakConnector();
-    connectionStarted = false;
-    coreDelay(300); // wait for the connection to be fully disconnected
-    stop();
-    coreDelay(100);
     hyphen->processor.disconnect();
     hyphen->connection.disconnect();
     hyphen->connection.off();
-    Log.infoln(F("[Runner] connection::off()"));
-    begin();
-}
-
-void HyphenRunner::runTask()
-{
-    Log.infoln(F("[Runner] starting %s"), String(hyphen->connectedOn));
-    unsigned long delaycheck = millis();
-    connectionStarted = false;
-    if (initManager())
-    {
-        Log.infoln(F("[Runner] connection started"));
-    }
-
-    Log.infoln(F("[Runner] stopping"));
-    loopHandle = nullptr;
-    vTaskDelete(NULL);
+    coreDelay(500);
 }

@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <functional>
 #include <array>
+#include <mutex>
+#include <vector>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 class CommunicationRegistry
@@ -27,7 +29,9 @@ public:
     void iterateCallbacks(std::function<void(const char *)> callback);
 
 private:
-    // SemaphoreHandle_t _mutex;
+    // The background task reads the topics when it connects, while the main loop
+    // may add or remove one. Never held while a callback runs.
+    std::recursive_mutex lock;
     static CommunicationRegistry instance;
     // std::function<void(char *, byte *, unsigned int)> mqttCallbackFunction;
     std::array<std::string, CALLBACK_SIZE> callbacks;

@@ -69,14 +69,19 @@ public:
     bool unsubscribe(const char *);
     bool init();
     bool maintain();
+    Health check() override;
     void loop();
     bool ready();
+    // False: don't start another attempt to connect, the one that is running is
+    // the last. For switching off while a task in the background is connecting.
+    void keepTrying(bool on) { trying = on; }
 
 private:
     volatile bool processing = false;
     volatile bool loopEvent = false;
     volatile bool maintenanceEvent = false;
     volatile bool MQTTConnected = false;
+    volatile bool trying = true;
     // unsigned long _lastMaintenanceMs = 0;
     uint32_t _maintenanceFailures = 0;
     // HealthCheck health;

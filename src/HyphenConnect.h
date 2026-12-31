@@ -73,6 +73,8 @@
 #endif
 
 #include <functional>
+#include <string>
+#include <vector>
 #include "Managers.h"
 #include "Connections.h"
 #include "Processors.h"
@@ -136,6 +138,9 @@ public:
     void staModeOff();
 
 private:
+    bool usable();
+    void subscribeLate();
+    std::vector<std::string> lateTopics; // subscribed to while there was no connection
     ConnectionManager connection;
     SecureMQTTProcessor processor;
     SubscriptionManager manager;
@@ -146,6 +151,8 @@ private:
     int loggingLevel = 0;
     unsigned int connectAttempts = 0;
 #ifdef HYPHEN_THREADED
+    const unsigned long DISCONNECT_WAIT_MS = 600;
+    const unsigned long PAUSE_WAIT_MS = 20000;
     bool rebuildingThread = false;
     unsigned long threadCheck = 0;
     const unsigned long THREAD_CHECK_INTERVAL = 10000 * 6; // 10 seconds

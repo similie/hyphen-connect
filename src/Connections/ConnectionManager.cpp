@@ -136,7 +136,8 @@ void ConnectionManager::disconnect()
 
 bool ConnectionManager::isConnected()
 {
-    return currentConnection && currentConnection->isConnected();
+    Connection *now = currentConnection;
+    return now && now->isConnected();
 }
 
 bool ConnectionManager::on()
@@ -167,9 +168,9 @@ bool ConnectionManager::off()
 
 bool ConnectionManager::keepAlive(uint8_t maxRetries)
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->keepAlive(maxRetries);
+        return now->keepAlive(maxRetries);
     }
     return false;
 }
@@ -193,9 +194,9 @@ bool ConnectionManager::maintain()
 
 Client &ConnectionManager::getClient()
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->getClient();
+        return now->getClient();
     }
     static NoOpClient dummy;
     return dummy;
@@ -203,9 +204,9 @@ Client &ConnectionManager::getClient()
 
 SecureClient &ConnectionManager::secureClient()
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->secureClient();
+        return now->secureClient();
     }
     // No active connection (e.g. just after disconnect()): hand back an inert
     // client instead of dereferencing a null pointer.
@@ -215,18 +216,18 @@ SecureClient &ConnectionManager::secureClient()
 
 Client &ConnectionManager::getNewClient()
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->getNewClient();
+        return now->getNewClient();
     }
     static NoOpClient dummy;
     return dummy;
 }
 SecureClient &ConnectionManager::getNewSecureClient()
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->getNewSecureClient();
+        return now->getNewSecureClient();
     }
     static NoOpSecureClient dummy;
     return dummy;
@@ -234,36 +235,36 @@ SecureClient &ConnectionManager::getNewSecureClient()
 
 Connection &ConnectionManager::connection()
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->connection();
+        return now->connection();
     }
     return *this;
 }
 
 ConnectionClass ConnectionManager::getClass()
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->getClass();
+        return now->getClass();
     }
     return ConnectionClass::NONE;
 }
 
 bool ConnectionManager::powerSave(bool on)
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->powerSave(on);
+        return now->powerSave(on);
     }
     return false;
 }
 
 bool ConnectionManager::getTime(struct tm &timeinfo, float &timezone)
 {
-    if (currentConnection)
+    if (Connection *now = currentConnection)
     {
-        return currentConnection->getTime(timeinfo, timezone);
+        return now->getTime(timeinfo, timezone);
     }
     return false;
 }

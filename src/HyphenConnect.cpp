@@ -1,4 +1,5 @@
 #include "HyphenConnect.h"
+#include <algorithm>
 
 #ifdef HYPHEN_THREADED
 #include "HyphenRunner.h"
@@ -41,10 +42,18 @@ bool HyphenConnect::connectionOn()
 bool HyphenConnect::connectionOff()
 {
     disconnect();
-    connection.off();
-    staModeOff();
+#ifdef HYPHEN_THREADED
     // this way the next time we do not send the registration event
     runner.noRegistration();
+    if (!runner.settle(0))
+    {
+        // The background task is in the middle of an attempt. It switches the
+        // radio off itself when that is over.
+        return true;
+    }
+#endif
+    connection.off();
+    staModeOff();
     return true;
 }
 
@@ -54,8 +63,16 @@ bool HyphenConnect::pause()
     {
         return false;
     }
-    processor.disconnect();
     pauseProcessor = true;
+#ifdef HYPHEN_THREADED
+    if (!runner.settle(PAUSE_WAIT_MS))
+    {
+        // It is being repaired just now, there is nothing to pause.
+        pauseProcessor = false;
+        return false;
+    }
+#endif
+    processor.disconnect();
     return true;
 }
 bool HyphenConnect::resume()
@@ -64,8 +81,10 @@ bool HyphenConnect::resume()
     {
         return false;
     }
+    // Still paused while it connects, or the main loop would repair it meanwhile.
+    const bool connected = processor.init();
     pauseProcessor = false;
-    return processor.init();
+    return connected;
 }
 
 bool HyphenConnect::setup(int logLevel, const char *softwareVersion)
@@ -105,6 +124,7 @@ void HyphenConnect::loop()
     {
         return;
     }
+    subscribeLate();
 #ifdef HYPHEN_THREADED
     runner.loop();
 #else
@@ -123,24 +143,55 @@ void HyphenConnect::loop()
 bool HyphenConnect::subscribe(const char *topic,
                               std::function<void(const char *, const char *)> cb)
 {
+    if (!usable())
+    {
+        // Remembered, and subscribed to as soon as the connection is there.
+        CommunicationRegistry &topics = CommunicationRegistry::getInstance();
+        if (!topics.hasCallback(topic))
+        {
+            topics.registerCallback(topic, cb);
+        }
+        if (std::find(lateTopics.begin(), lateTopics.end(), topic) == lateTopics.end())
+        {
+            lateTopics.push_back(topic);
+        }
+        return false;
+    }
     return manager.subscribe(topic, cb);
+}
+
+// The background task subscribes to everything it knows when it connects. A topic
+// that was added a moment later would be left out.
+void HyphenConnect::subscribeLate()
+{
+    if (lateTopics.empty() || !usable())
+    {
+        return;
+    }
+    std::vector<std::string> topics;
+    topics.swap(lateTopics);
+    for (const std::string &topic : topics)
+    {
+        if (CommunicationRegistry::getInstance().hasCallback(topic))
+        {
+            manager.subscribe(topic.c_str(), nullptr); // the callback is known already
+        }
+    }
 }
 
 bool HyphenConnect::unsubscribe(const char *topic)
 {
+    if (!usable())
+    {
+        return CommunicationRegistry::getInstance().unregisterCallback(topic);
+    }
     return manager.unsubscribe(topic);
 }
 
 bool HyphenConnect::publishTopic(const String &topic,
                                  const String &payload)
 {
-#ifdef HYPHEN_THREADED
-    if (!runner.ready())
-    {
-        return false;
-    }
-#endif
-    if (!connectedOn)
+    if (!usable())
     {
         return false;
     }
@@ -149,13 +200,7 @@ bool HyphenConnect::publishTopic(const String &topic,
 
 bool HyphenConnect::publishTopic(const char *topic, uint8_t *buf, size_t length)
 {
-#ifdef HYPHEN_THREADED
-    if (!runner.ready())
-    {
-        return false;
-    }
-#endif
-    if (!connectedOn)
+    if (!usable())
     {
         return false;
     }
@@ -164,13 +209,7 @@ bool HyphenConnect::publishTopic(const char *topic, uint8_t *buf, size_t length)
 
 bool HyphenConnect::publishConfirmed(const char *topic, uint8_t *buf, size_t length)
 {
-#ifdef HYPHEN_THREADED
-    if (!runner.ready())
-    {
-        return false;
-    }
-#endif
-    if (!connectedOn)
+    if (!usable())
     {
         return false;
     }
@@ -185,7 +224,20 @@ void HyphenConnect::function(const char *name,
 
 bool HyphenConnect::ready()
 {
-    return processor.ready() && manager.ready();
+    return usable() && processor.ready() && manager.ready();
+}
+
+// Whether the caller may use the connection now. While the background task brings
+// it up or repairs it, everybody else keeps their hands off.
+bool HyphenConnect::usable()
+{
+#ifdef HYPHEN_THREADED
+    if (!runner.ready())
+    {
+        return false;
+    }
+#endif
+    return connectedOn && !pauseProcessor;
 }
 
 void HyphenConnect::variable(const char *name, int *v) { manager.variable(name, v); }
@@ -195,15 +247,17 @@ void HyphenConnect::variable(const char *name, double *v) { manager.variable(nam
 
 bool HyphenConnect::isConnected()
 {
-    return manager.isConnected();
+    return usable() && manager.isConnected();
 }
 
 void HyphenConnect::disconnect()
 {
     connectedOn = false;
 #ifdef HYPHEN_THREADED
-    runner.breakConnector();
-    coreDelay(600);
+    if (runner.end() && !runner.settle(DISCONNECT_WAIT_MS))
+    {
+        return; // the background task switches it off when its attempt is over
+    }
 #endif
     processor.disconnect();
     connection.disconnect();

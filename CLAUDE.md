@@ -68,11 +68,15 @@ Key abstractions (each has a pure-virtual base; add a new transport by implement
 
 The reconnect logic hinges on a boolean convention: **`SubscriptionManager::loop()` returns `false` to signal the connection is broken**, which makes the caller tear down and rebuild the stack. `true` = healthy, keep looping. Preserve this when editing any `loop()`/`maintain()` in the chain.
 
-**Reconnect backoff:** `HyphenRunner::initManager()` is the actual reconnect driver. Its retry loops space attempts with `hyphen::backoff::delayMs()` (`include/Backoff.h`) keyed on the existing `getConnectAttempts()` counter — exponential from `HYPHEN_RECONNECT_BACKOFF_BASE_MS` (500 ms) up to `HYPHEN_RECONNECT_BACKOFF_MAX_MS` (30 s), unlimited attempts but no storm. The counter resets on a successful connect (`resetConnectAttempts()`), so the backoff resets too. The schedule is pure and host-tested (`test/native/test_backoff`).
+`SubscriptionManager::check()` does the same round **without repairing**: it returns `Health::GOOD`, `RECONNECT` (network fine, session gone) or `REBUILD` (network gone). `loop()` = `check()` + repair. The threaded path uses `check()` on the main loop and leaves the repair to the task. Never add anything to `check()` that waits for the server.
+
+**Reconnect backoff:** `HyphenRunner::bringUp()` is the actual reconnect driver. Its retry loops space attempts with `hyphen::backoff::delayMs()` (`include/Backoff.h`) keyed on the existing `getConnectAttempts()` counter — exponential from `HYPHEN_RECONNECT_BACKOFF_BASE_MS` (500 ms) up to `HYPHEN_RECONNECT_BACKOFF_MAX_MS` (30 s), unlimited attempts but no storm. The counter resets on a successful connect (`resetConnectAttempts()`), so the backoff resets too. The schedule is pure and host-tested (`test/native/test_backoff`).
 
 ### Threading model (`HYPHEN_THREADED`)
 
-- **Defined** (the default in `platformio.ini`): connection bring-up and the processing loop run on a dedicated FreeRTOS task pinned to **Core 0**, driven by the **`HyphenRunner`** singleton (`src/HyphenRunner.*`). `HyphenConnect::loop()` just calls `runner.loop()`. On a detected failure, `HyphenRunner::rebuildConnection()` tears down and re-inits the whole stack.
+- **Defined** (the default in `platformio.ini`): connection bring-up **and every repair** run on a FreeRTOS task pinned to **Core 0**, driven by the **`HyphenRunner`** singleton (`src/HyphenRunner.*`). The task exists only while there is something to do. While the connection works, the main loop has it: `HyphenConnect::loop()` → `runner.loop()` → `manager.check()`. A device must go on measuring during an outage, so nothing that waits for a server belongs on the main loop.
+  - **One side at a time.** `PubSubClient` and the TLS client are not safe for two tasks. `include/Keeper.h` (pure, host-tested in `test/native/test_keeper`) decides who has them: the main loop while `ready()`, the task otherwise. Every public call of `HyphenConnect` that touches the client goes through `usable()` first. Keep it that way.
+  - The task is never deleted from outside. `disconnect()`/`connectionOff()` ask it to stop, and it tears the connection down itself after its current attempt.
 - **Undefined**: everything runs synchronously inside the Arduino `loop()`.
 
 Both paths call the same `manager`/`connection`/`processor` methods — only *where* they run differs. Use `coreDelay()` (`include/managers/CoreDelay.h`) instead of `delay()` in task code: it yields in 100 ms chunks so the IDLE task and watchdog stay happy.

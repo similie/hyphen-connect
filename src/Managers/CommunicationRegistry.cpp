@@ -11,14 +11,14 @@ const std::array<std::string, CommunicationRegistry::CALLBACK_SIZE> &Communicati
 
 void CommunicationRegistry::iterateCallbacks(std::function<void(const char *)> callback)
 {
-    for (size_t i = 0; i < callbackCount; i++)
+    std::vector<std::string> topics;
     {
-        const char *topic = callbacks[i].c_str();
-        if (!topic)
-        {
-            continue;
-        }
-        callback(topic);
+        std::lock_guard<std::recursive_mutex> hold(lock);
+        topics.assign(callbacks.begin(), callbacks.begin() + callbackCount);
+    }
+    for (const std::string &topic : topics)
+    {
+        callback(topic.c_str());
     }
 }
 
@@ -79,6 +79,7 @@ int CommunicationRegistry::callbackIndex(const std::string &topic)
 }
 bool CommunicationRegistry::hasCallback(const std::string &topic)
 {
+    std::lock_guard<std::recursive_mutex> hold(lock);
     int index = callbackIndex(topic);
     return index != -1;
 }
@@ -107,6 +108,7 @@ void CommunicationRegistry::addCallback(const std::string &topic)
 
 bool CommunicationRegistry::registerCallback(const std::string &topic, std::function<void(const char *, const char *)> callback)
 {
+    std::lock_guard<std::recursive_mutex> hold(lock);
     addCallback(topic);
     auto &callbacksArray = topicCallbacks[topic]; // Get or create the array for this topic
     // Find the first empty slot in the array
@@ -125,16 +127,12 @@ bool CommunicationRegistry::registerCallback(const std::string &topic, std::func
 
 bool CommunicationRegistry::unregisterCallback(const std::string &topic)
 {
+    std::lock_guard<std::recursive_mutex> hold(lock);
     // 1) Find the topic in our flat callbacks[] list
-    // if (xSemaphoreTake(_mutex, portMAX_DELAY) != pdTRUE)
-    // {
-    //     return false;
-    // }
     int idx = callbackIndex(topic);
     Serial.printf("Unregistering callback for topic: %s, index: %d\n", topic.c_str(), idx);
     if (idx < 0 || static_cast<size_t>(idx) >= callbackCount)
     {
-        // xSemaphoreGive(_mutex);
         // nothing to remove
         return false;
     }
@@ -165,34 +163,35 @@ bool CommunicationRegistry::unregisterCallback(const std::string &topic)
     }
 
     --callbackCount;
-    // xSemaphoreGive(_mutex);
     return true;
 }
 
 // Triggers all registered callbacks for a specific topic
 void CommunicationRegistry::triggerCallbacks(const std::string &topic, const char *payload)
 {
-    int index = callbackIndex(topic);
-    if (index < 0 || static_cast<size_t>(index) >= callbackCount)
+    std::array<std::function<void(const char *, const char *)>, 3> found;
     {
-        Log.notice(F("No callbacks match topic: %s" CR), topic.c_str());
-        return;
-    }
-    const std::string searchTopic = callbacks[index];
-    auto it = topicCallbacks.find(searchTopic);
-    // If there are registered callbacks for this topic, execute them
-    if (it != topicCallbacks.end())
-    {
-        for (const auto &cb : it->second)
+        std::lock_guard<std::recursive_mutex> hold(lock);
+        int index = callbackIndex(topic);
+        if (index < 0 || static_cast<size_t>(index) >= callbackCount)
         {
-            if (cb)
-            { // If callback is set
-                cb(topic.c_str(), payload);
-            }
+            Log.notice(F("No callbacks match topic: %s" CR), topic.c_str());
+            return;
         }
+        auto it = topicCallbacks.find(callbacks[index]);
+        if (it == topicCallbacks.end())
+        {
+            Log.notice(F("No callbacks registered for topic: %s" CR), topic.c_str());
+            return;
+        }
+        found = it->second;
     }
-    else
+    // A callback may add or remove topics itself, so it runs without the lock.
+    for (const auto &cb : found)
     {
-        Log.notice(F("No callbacks registered for topic: %s" CR), topic.c_str());
+        if (cb)
+        {
+            cb(topic.c_str(), payload);
+        }
     }
 }

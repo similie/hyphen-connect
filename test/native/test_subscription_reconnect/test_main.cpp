@@ -59,6 +59,41 @@ void test_loop_reacts_immediately_to_dropped_socket() {
   TEST_ASSERT_EQUAL_INT(1, proc.maintainCalls);
 }
 
+// HyphenRunner has the repair done in the background. So check() only looks: a
+// dropped session must not start an attempt to connect in the main loop.
+void test_check_reports_a_dropped_session_without_repairing() {
+  FakeProcessor proc;
+  proc.isConnectedScript = {false};
+  SubscriptionManager mgr(proc);
+
+  TEST_ASSERT_TRUE(mgr.check() == Health::RECONNECT);
+  TEST_ASSERT_EQUAL_INT(0, proc.maintainCalls);
+}
+
+// The network gone is something else than the session gone: no use in maintain().
+void test_loop_asks_for_a_rebuild_when_the_network_is_gone() {
+  FakeProcessor proc;
+  proc.health = Health::REBUILD;
+  proc.scripted = true;
+  SubscriptionManager mgr(proc);
+  advanceMillis(KA_MS + 1);
+
+  TEST_ASSERT_FALSE(mgr.loop());
+  TEST_ASSERT_EQUAL_INT(0, proc.maintainCalls);
+}
+
+// Found at the regular look: loop() repairs it, as it always did.
+void test_loop_repairs_a_session_found_dead_at_the_regular_look() {
+  FakeProcessor proc;
+  proc.health = Health::RECONNECT;
+  proc.scripted = true;
+  SubscriptionManager mgr(proc);
+  advanceMillis(KA_MS + 1);
+
+  TEST_ASSERT_TRUE(mgr.loop());
+  TEST_ASSERT_EQUAL_INT(1, proc.maintainCalls);
+}
+
 // On reconnect HyphenRunner calls init(sendRegistration=false): topics must be
 // re-subscribed, but the cloud catalog manifest is intentionally NOT re-sent.
 void test_registration_not_resent_on_reconnect() {
@@ -102,6 +137,9 @@ int main(int, char**) {
   RUN_TEST(test_loop_false_when_maintain_fails);
   RUN_TEST(test_loop_true_when_maintain_succeeds);
   RUN_TEST(test_loop_reacts_immediately_to_dropped_socket);
+  RUN_TEST(test_check_reports_a_dropped_session_without_repairing);
+  RUN_TEST(test_loop_asks_for_a_rebuild_when_the_network_is_gone);
+  RUN_TEST(test_loop_repairs_a_session_found_dead_at_the_regular_look);
   RUN_TEST(test_registration_not_resent_on_reconnect);
   RUN_TEST(test_registration_published_on_first_connect);
   return UNITY_END();
