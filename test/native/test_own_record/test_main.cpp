@@ -1,6 +1,7 @@
 // Native tests for include/OwnRecord.h: whatever happens, a board still knows who it is.
 #include <unity.h>
 
+#include <functional>
 #include <random>
 #include <string>
 
@@ -302,6 +303,170 @@ void test_which_values_count() {
   chooses(false, true, choose(true, "5", recordBuiltFrom(nullptr)));
 }
 
+// One start of a board: what it finds, and what it notes down before it connects.
+struct Board {
+  Flash &flash;
+  Record record;  // the values it runs with
+  Trial trial;
+
+  explicit Board(Flash &f) : flash(f) {
+    Store<Flash> store(flash);
+    store.load(record);
+    trial = atStart(record);
+    if (trial == Trial::FIRST) {
+      rewrite(startedWith);
+    } else if (trial == Trial::OVER) {
+      rewrite([](const Record &now) { return afterTrial(now, false, "restart"); });
+    }
+  }
+  template <typename Change>
+  bool rewrite(Change change) {
+    Store<Flash> store(flash);
+    Record now;
+    return store.load(now) && store.save(change(now));
+  }
+  bool tryOut(const Changes &changes, const char *order) {
+    return rewrite([&](const Record &now) { return toTry(now, changes, order); });
+  }
+  void decide(bool good, const char *why = "") {
+    rewrite([&](const Record &now) { return afterTrial(now, good, why); });
+  }
+  void has(const char *apn, const char *last) {
+    is("one", record);
+    TEST_ASSERT_EQUAL_STRING(apn, record.get("apn"));
+    const char *said = record.get("last");
+    TEST_ASSERT_EQUAL_STRING(last != nullptr ? last : "", said != nullptr ? said : "");
+  }
+};
+
+static Flash boardWithApn() {
+  Flash flash;
+  Store<Flash> store(flash);
+  Record record;
+  store.load(record);
+  Writer entries = board("one");
+  entries.add("apn", "old");
+  entries.add("built", "5");
+  store.save(entries);
+  return flash;
+}
+
+static void nothingIsLeft(const Record &record) {
+  for (const char *name : {"trial", "before", "started"}) {
+    TEST_ASSERT_NULL(record.get(name));
+  }
+  TEST_ASSERT_EQUAL_STRING("5", record.get("built"));
+}
+
+void test_new_values_that_work_stay() {
+  Flash flash = boardWithApn();
+  {
+    Board board(flash);
+    TEST_ASSERT_TRUE(board.trial == Trial::NONE);
+    TEST_ASSERT_TRUE(board.tryOut({{"apn", "new"}, {"camera", "1.2.3.4"}}, "17"));
+  }
+  {
+    Board board(flash);
+    TEST_ASSERT_TRUE(board.trial == Trial::FIRST);
+    board.has("new", nullptr);
+    TEST_ASSERT_EQUAL_STRING("1.2.3.4", board.record.get("camera"));
+    TEST_ASSERT_EQUAL_STRING("17", board.record.get("trial"));
+    board.decide(true);
+  }
+  Board board(flash);
+  TEST_ASSERT_TRUE(board.trial == Trial::NONE);
+  board.has("new", "17 kept");
+  TEST_ASSERT_EQUAL_STRING("1.2.3.4", board.record.get("camera"));
+  nothingIsLeft(board.record);
+}
+
+void test_new_values_that_fail_go_away() {
+  Flash flash = boardWithApn();
+  Board(flash).tryOut({{"apn", "new"}, {"camera", "1.2.3.4"}}, "17");
+  Board(flash).decide(false, "offline");
+  Board board(flash);
+  TEST_ASSERT_TRUE(board.trial == Trial::NONE);
+  board.has("old", "17 back offline");
+  TEST_ASSERT_NULL(board.record.get("camera"));
+  nothingIsLeft(board.record);
+  // and the next order starts from there, without what was said about the last one
+  TEST_ASSERT_TRUE(board.tryOut({{"apn", "newer"}}, "18"));
+  Board(flash).decide(true, "unused");
+  Board(flash).has("newer", "18 kept unused");
+}
+
+void test_a_restart_before_it_is_decided_brings_the_old_values_back() {
+  Flash flash = boardWithApn();
+  Board(flash).tryOut({{"apn", "new"}}, "17");
+  Board(flash).has("new", nullptr);
+  Board again(flash);
+  TEST_ASSERT_TRUE(again.trial == Trial::OVER);
+  again.has("old", "17 back restart");  // at once, not only after one more restart
+  nothingIsLeft(again.record);
+  Board later(flash);
+  TEST_ASSERT_TRUE(later.trial == Trial::NONE);
+  later.has("old", "17 back restart");
+}
+
+// The power goes after any step of an order, of the first start and of the decision. The
+// board always has all the old values or all the new ones, and never stays with new ones
+// that nobody found good.
+static void cutDuring(const std::function<void(Flash &)> &prepare, const std::function<void(Flash &)> &cut,
+                      bool mayBeNew) {
+  Flash before = boardWithApn();
+  prepare(before);
+  bool finished = false;
+  for (long cuts = 1; !finished; cuts += 13) {
+    Flash flash = before;
+    flash.power = cuts;
+    cut(flash);
+    finished = flash.power > 0;
+    flash.power = -1;
+    std::string apn;
+    for (int starts = 0; starts < 3; starts++) {
+      Board board(flash);
+      apn = board.record.get("apn");
+      board.has(apn == "new" ? "new" : "old", board.record.get("last"));
+    }
+    if (!mayBeNew) {
+      TEST_ASSERT_EQUAL_STRING("old", apn.c_str());
+    }
+    Board last(flash);
+    TEST_ASSERT_TRUE(last.trial == Trial::NONE);
+    nothingIsLeft(last.record);
+    TEST_ASSERT_TRUE(last.tryOut({{"apn", "next"}}, "18"));
+  }
+}
+void test_the_power_can_go_at_any_moment_of_a_trial() {
+  const auto order = [](Flash &flash) { Board(flash).tryOut({{"apn", "new"}}, "17"); };
+  const auto ordered = [&](Flash &flash) { order(flash); };
+  const auto nothing = [](Flash &) {};
+  cutDuring(nothing, order, false);
+  cutDuring(ordered, [](Flash &flash) { Board board(flash); }, false);
+  const auto running = [&](Flash &flash) {
+    order(flash);
+    Board board(flash);
+  };
+  const auto decide = [](bool good) {
+    return [good](Flash &flash) {
+      Store<Flash> store(flash);
+      Record now;
+      store.load(now);
+      store.save(afterTrial(now, good, ""));
+    };
+  };
+  cutDuring(running, decide(true), true);
+  cutDuring(running, decide(false), false);
+  cutDuring(running, [](Flash &flash) { Board board(flash); }, false);
+}
+
+void test_a_trial_that_does_not_fit_changes_nothing() {
+  Flash flash = boardWithApn();
+  const Bytes before = flash.bytes;
+  TEST_ASSERT_FALSE(Board(flash).tryOut({{"apn", std::string(COPY_SIZE, 'x')}}, "17"));
+  TEST_ASSERT_TRUE(flash.bytes == before);
+}
+
 // As software that uses this library would.
 void ownSettingsToo(BuiltIn &values) {
   values.add("camera", "192.168.4.216");
@@ -320,6 +485,9 @@ void test_what_is_built_in() {
   TEST_ASSERT_EQUAL_size_t(0, length);
   TEST_ASSERT_EQUAL_STRING("nothing", Settings::get().source());
   TEST_ASSERT_FALSE(Settings::get().keep());
+  TEST_ASSERT_FALSE(Settings::get().tryOut({{"apn", "new"}}, "17"));
+  TEST_ASSERT_FALSE(Settings::get().onTrial());
+  TEST_ASSERT_FALSE(Settings::get().tries("apn"));
 }
 
 int main(int, char **) {
@@ -335,6 +503,11 @@ int main(int, char **) {
   RUN_TEST(test_rubbish_is_never_read_as_a_record);
   RUN_TEST(test_what_does_not_fit_changes_nothing);
   RUN_TEST(test_which_values_count);
+  RUN_TEST(test_new_values_that_work_stay);
+  RUN_TEST(test_new_values_that_fail_go_away);
+  RUN_TEST(test_a_restart_before_it_is_decided_brings_the_old_values_back);
+  RUN_TEST(test_the_power_can_go_at_any_moment_of_a_trial);
+  RUN_TEST(test_a_trial_that_does_not_fit_changes_nothing);
   RUN_TEST(test_what_is_built_in);
   return UNITY_END();
 }

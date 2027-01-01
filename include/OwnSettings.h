@@ -113,12 +113,36 @@ class Settings {
   // For a log: "record", "firmware" or "nothing" is where the values come from.
   const char *source() const;
 
+  // Other values for the next start, on trial. Restart the board when this was true. Once
+  // it runs again, your software finds out whether they work, and says so with decide().
+  // Until then any restart brings the old values back. The values of a change are not
+  // checked here, and it is false without a record, while another one is on trial, and when
+  // it can't be saved. The order is a short text of yours to tell the changes apart.
+  //
+  //   own.tryOut({{"apn", "internet"}}, "order-17");      // then restart
+  //   if (own.onTrial() && online) own.decide(true);      // these stay
+  //   if (own.onTrial() && tooLong) own.decide(false);    // then restart
+  bool tryOut(const Changes &changes, const char *order);
+  void decide(bool good, const char *why = "");
+  // From tryOut() until it is decided.
+  bool onTrial() const { return trial_ == Trial::ORDERED || trial_ == Trial::RUNNING; }
+  bool running() const { return trial_ == Trial::RUNNING; }
+  // Whether the change that is on trial is about this one.
+  bool tries(const char *name) const;
+  // "order-17 trial", "order-17 kept", "order-17 back" and maybe a reason, or empty.
+  const std::string &lastChange() const { return last_; }
+
+  // HyphenConnect calls this in setup(), before it connects.
+  void begin();
+
  private:
   Settings();
   BuiltIn builtIn_;
   Record record_;
   Choice choice_ = {false, false};
   bool kept_ = false;
+  Trial trial_ = Trial::NONE;
+  std::string last_;
 };
 
 inline const char *text(const char *name) { return Settings::get().text(name); }

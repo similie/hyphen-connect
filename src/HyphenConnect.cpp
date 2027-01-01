@@ -101,6 +101,7 @@ bool HyphenConnect::setup(int logLevel, const char *softwareVersion)
     if (!initialSetup)
     {
         logger.start(logLevel);
+        hyphen::own::Settings::get().begin();
         initialSetup = true;
     }
 

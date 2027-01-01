@@ -166,6 +166,27 @@ void setup()
 
 `hyphen::own::text("id")` and `hyphen::own::number("port")` give you the value that counts. The names, and how to add your own, are in `include/OwnSettings.h`. The format of the record is in `include/OwnRecord.h`, for a tool that writes it over USB.
 
+Other values can be tried without the risk of losing the board. They count from the next start on, and any restart before you call `decide()` brings the old ones back:
+
+```cpp
+auto &own = hyphen::own::Settings::get();
+
+// somebody wants another APN
+if (own.tryOut({{"apn", "internet"}}, "order-17"))
+    ESP.restart();
+
+// in loop()
+if (own.running() && hyphen.ready())
+    own.decide(true); // they work and stay
+if (own.running() && millis() > 30 * 60 * 1000)
+{
+    own.decide(false); // the old ones are back after a restart
+    ESP.restart();
+}
+```
+
+`lastChange()` tells how the last one went, for example `order-17 kept`. The values are not checked, so check them yourself, and be careful with `sim_pin`: three wrong tries lock the card.
+
 Good to know:
 
 - `keep()` uses the last 32 KB of the file area. Don't call it when your own software keeps files there.

@@ -121,6 +121,11 @@ Settings::Settings() {
   store.load(record_);
   choice_ = choose(complete, markOf(builtIn_), record_);
   kept_ = choice_.record && store.whole();
+  if (choice_.record) {
+    trial_ = atStart(record_);
+    const char *last = record_.get("last");
+    last_ = trial_ == Trial::FIRST ? std::string(record_.get("trial")) + " trial" : last != nullptr ? last : "";
+  }
 #endif
 }
 
@@ -142,6 +147,79 @@ const char *Settings::source() const {
   size_t length = 0;
   text("key", &length);
   return length == 0 ? "nothing" : choice_.record ? "record" : "firmware";
+}
+
+bool Settings::tries(const char *name) const {
+  size_t size = 0;
+  const char *before = trial_ == Trial::RUNNING ? record_.get("before", &size) : nullptr;
+  if (before == nullptr) {
+    return false;
+  }
+  Writer entries;
+  entries.append(before, size);
+  Record old;
+  old.read(entries.done(1));
+  const char *was = old.get(name);
+  return strcmp(was != nullptr ? was : "", text(name)) != 0;
+}
+
+#ifndef HYPHEN_NATIVE_TEST
+// The values in use stay as they are until the next start, so this works on a copy.
+template <typename Change>
+static bool rewrite(bool *whole, Change change) {
+  Area area;
+  Store<Area> store(area);
+  Record now;
+  const bool saved = store.load(now) && store.save(change(now));
+  *whole = store.whole();
+  return saved;
+}
+#endif
+
+void Settings::begin() {
+#ifndef HYPHEN_NATIVE_TEST
+  if (trial_ == Trial::FIRST) {
+    // Without this note the board would only go back in time, not after a restart.
+    rewrite(&kept_, startedWith);
+    trial_ = Trial::RUNNING;
+    Log.noticeln("New settings are on trial.");
+  } else if (trial_ == Trial::OVER) {
+    rewrite(&kept_, [](const Record &now) { return afterTrial(now, false, "restart"); });
+    trial_ = Trial::NONE;
+    Log.noticeln("It restarted before the new settings were known to work. The old ones are back.");
+  }
+#endif
+}
+
+bool Settings::tryOut(const Changes &changes, const char *order) {
+#ifndef HYPHEN_NATIVE_TEST
+  if (!kept_ || trial_ != Trial::NONE || changes.empty()) {
+    return false;
+  }
+  if (rewrite(&kept_, [&](const Record &now) { return toTry(now, changes, order); })) {
+    trial_ = Trial::ORDERED;
+    last_ = std::string(order) + " trial";
+    return true;
+  }
+#endif
+  return false;
+}
+
+void Settings::decide(bool good, const char *why) {
+#ifndef HYPHEN_NATIVE_TEST
+  if (trial_ != Trial::RUNNING) {
+    return;
+  }
+  rewrite(&kept_, [&](const Record &now) {
+    const Writer after = afterTrial(now, good, why);
+    Record record;
+    record.read(after.done(1));
+    last_ = record.get("last");
+    return after;
+  });
+  trial_ = good ? Trial::NONE : Trial::OVER;
+  Log.noticeln(good ? "The new settings work and stay." : "The new settings don't work. The old ones are back at the next start.");
+#endif
 }
 
 bool Settings::keep() {

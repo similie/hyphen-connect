@@ -68,6 +68,10 @@ class Writer {
   }
   void add(const char *name, const char *value) { add(name, value, strlen(value)); }
 
+  // Entries of another record, as they are.
+  void append(const char *entries, size_t length) { entries_.insert(entries_.end(), entries, entries + length); }
+  const Bytes &entries() const { return entries_; }
+
   // Tells two records apart by what is in them.
   uint32_t mark() const { return crc32(entries_.data(), entries_.size()); }
 
@@ -120,28 +124,41 @@ class Record {
 
   // nullptr when the record doesn't have it.
   const char *get(const char *name, size_t *length = nullptr) const {
-    size_t at = HEAD_SIZE;
-    while (at < bytes_.size()) {
-      const char *here = (const char *)bytes_.data() + at;
-      const size_t left = bytes_.size() - at;
-      const size_t named = strnlen(here, left);
-      if (left < named + 1 + 4 + 1) {
-        return nullptr;
-      }
-      const uint32_t size = number32((const uint8_t *)here + named + 1);
-      if (size > left - (named + 1 + 4 + 1)) {
-        return nullptr;
-      }
-      const char *value = here + named + 1 + 4;
-      if (strcmp(here, name) == 0 && value[size] == 0) {
+    Entry entry;
+    for (size_t at = HEAD_SIZE; next(at, entry);) {
+      if (strcmp(entry.name, name) == 0) {
         if (length != nullptr) {
-          *length = size;
+          *length = entry.size;
         }
-        return value;
+        return entry.value;
       }
-      at += named + 1 + 4 + size + 1;
     }
     return nullptr;
+  }
+
+  struct Entry {
+    const char *name;
+    const char *value;
+    size_t size;
+  };
+  // Begin with HEAD_SIZE. False at the end, and when the rest makes no sense.
+  bool next(size_t &at, Entry &entry) const {
+    if (at >= bytes_.size()) {
+      return false;
+    }
+    const char *here = (const char *)bytes_.data() + at;
+    const size_t left = bytes_.size() - at;
+    const size_t named = strnlen(here, left);
+    if (left < named + 1 + 4 + 1) {
+      return false;
+    }
+    const uint32_t size = number32((const uint8_t *)here + named + 1);
+    if (size > left - (named + 1 + 4 + 1) || here[named + 1 + 4 + size] != 0) {
+      return false;
+    }
+    entry = {here, here + named + 1 + 4, size};
+    at += named + 1 + 4 + size + 1;
+    return true;
   }
 
  private:
@@ -246,6 +263,91 @@ inline Choice choose(bool builtForOneBoard, const std::string &builtIn, const Re
   const char *last = record.get("built");
   const bool same = last != nullptr && builtIn == last;
   return {same, !same};
+}
+
+// Trying other values. They count from the next start on, and the board goes back to the
+// old ones when they don't work, or when it restarts before that is known. So no change can
+// cut it off for good. Until it is decided, the record also has
+//
+//   trial    which order this is
+//   before   all entries as they were
+//   started  there once the board runs with the new values
+//
+// and afterwards "last" says how the last order ended: "<order> kept" or "<order> back",
+// maybe with a reason behind it.
+using Changes = std::vector<std::pair<std::string, std::string>>;
+
+enum class Trial {
+  NONE,
+  ORDERED,  // from the next start on
+  FIRST,    // this is the first start with the new values
+  RUNNING,
+  OVER      // it restarted meanwhile, or the values were no good
+};
+
+// The values alone, some of them changed.
+inline Writer valuesOf(const Record &record, const Changes &changes = {}) {
+  Writer out;
+  Record::Entry entry;
+  for (size_t at = HEAD_SIZE; record.next(at, entry);) {
+    bool copy = true;
+    for (const char *name : {"trial", "before", "started", "last"}) {
+      copy = copy && strcmp(entry.name, name) != 0;
+    }
+    for (const auto &change : changes) {
+      copy = copy && change.first != entry.name;
+    }
+    if (copy) {
+      out.add(entry.name, entry.value, entry.size);
+    }
+  }
+  for (const auto &change : changes) {
+    out.add(change.first.c_str(), change.second.data(), change.second.size());
+  }
+  return out;
+}
+
+inline Writer toTry(const Record &now, const Changes &changes, const char *order) {
+  const Writer before = valuesOf(now);
+  Writer out = valuesOf(now, changes);
+  out.add("trial", order);
+  out.add("before", (const char *)before.entries().data(), before.entries().size());
+  return out;
+}
+
+inline Writer startedWith(const Record &trial) {
+  Writer out;
+  out.append((const char *)trial.bytes().data() + HEAD_SIZE, trial.bytes().size() - HEAD_SIZE);
+  out.add("started", "1");
+  return out;
+}
+
+inline Writer afterTrial(const Record &trial, bool good, const char *why) {
+  const char *order = trial.get("trial");
+  const std::string last = std::string(order != nullptr ? order : "") + (good ? " kept" : " back") +
+                           (why[0] != '\0' ? " " : "") + why;
+  Writer out = good ? valuesOf(trial) : Writer();
+  size_t size = 0;
+  const char *before = trial.get("before", &size);
+  if (!good && before != nullptr) {
+    out.append(before, size);
+  }
+  out.add("last", last.c_str());
+  return out;
+}
+
+// At the start of the board. Afterwards the record holds the values to run with.
+inline Trial atStart(Record &record) {
+  if (record.get("trial") == nullptr || record.get("before") == nullptr) {
+    return Trial::NONE;
+  }
+  if (record.get("started") == nullptr) {
+    return Trial::FIRST;
+  }
+  Record old;
+  old.read(afterTrial(record, false, "restart").done(record.number()));
+  record = std::move(old);
+  return Trial::OVER;
 }
 
 }  // namespace own
