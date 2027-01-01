@@ -28,6 +28,7 @@ void HyphenRunner::begin(HyphenConnect *hc)
 {
     hyphen = hc;
     hyphen->processor.keepTrying(true);
+    hyphen->connection.keepTrying(true);
     if (keeper.want())
     {
         startTask();
@@ -39,6 +40,7 @@ bool HyphenRunner::end()
     if (hyphen != nullptr)
     {
         hyphen->processor.keepTrying(false);
+        hyphen->connection.keepTrying(false);
     }
     return keeper.drop();
 }
@@ -79,7 +81,8 @@ void HyphenRunner::loop()
     {
         return;
     }
-    if (keeper.broken(health == Health::RECONNECT))
+    // Even a lost network is worth a repair first: the modem finds it again by itself.
+    if (keeper.broken(true))
     {
         Log.infoln(F("[Runner] the connection is broken, repairing it in the background"));
         startTask();
@@ -137,6 +140,10 @@ void HyphenRunner::work()
 bool HyphenRunner::repair()
 {
     const unsigned long started = millis();
+    if (!hyphen->connection.isConnected() && !hyphen->connection.recover())
+    {
+        return false;
+    }
     if (!hyphen->manager.maintain())
     {
         return false;
@@ -175,7 +182,7 @@ bool HyphenRunner::bringUp()
         while (keeper.wanted() && hyphen->connection.isConnected() && !hyphen->manager.init(sendRegistration))
         {
             waitBeforeRetry("manager::init()");
-            if (!hyphen->connection.maintain())
+            if (!hyphen->connection.reachable() && !hyphen->connection.recover())
             {
                 hyphen->connection.off();
                 break;

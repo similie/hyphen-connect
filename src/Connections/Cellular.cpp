@@ -1,17 +1,118 @@
 #include "connections/Cellular.h"
 
+using hyphen::modem::Step;
+
+// A question from somewhere else must not wait for a whole handshake.
+static const uint32_t ASK_WAIT_MS = 300;
+
+#ifdef TINY_GSM_MODEM_SIM7600
+size_t CellularClient::write(const uint8_t *buf, size_t size)
+{
+    if (size == 0 || at == nullptr)
+    {
+        return 0;
+    }
+    if (silent)
+    {
+        return PatientClient::BROKEN;
+    }
+    at->maintain();
+    at->sendAT(GF("+CIPSEND="), mux, ',', (uint16_t)size);
+    const int8_t prompt = at->waitResponse(10000L, GF(">"));
+    if (prompt != 1)
+    {
+        // Refused, nothing was sent. Or no word at all: then it may still be coming, and
+        // the modem would take whatever is said next for the message.
+        silent = prompt == 0;
+        return silent ? PatientClient::BROKEN : 0;
+    }
+    at->stream.write(buf, size);
+    at->stream.flush();
+    if (at->waitResponse(20000L, GF(AT_NL "+CIPSEND:")) != 1)
+    {
+        silent = true;
+        return PatientClient::BROKEN;
+    }
+    const int taken = hyphen::modem::sent(at->stream.readStringUntil('\n').c_str());
+    return taken < 0 ? PatientClient::BROKEN : (size_t)taken;
+}
+
+int CellularClient::available()
+{
+    if (silent)
+    {
+        return 0;
+    }
+    const unsigned long asked = millis();
+    const int waiting = TinyGsmClient::available();
+    return waiting == 0 && wentSilent(asked) ? 0 : waiting;
+}
+
+int CellularClient::read(uint8_t *buf, size_t size)
+{
+    if (silent)
+    {
+        return -1;
+    }
+    const unsigned long asked = millis();
+    const int got = TinyGsmClient::read(buf, size);
+    return got == 0 && wentSilent(asked) ? -1 : got;
+}
+
+int CellularClient::connect(const char *host, uint16_t port)
+{
+    silent = false;
+    // When the server hung up, the modem refuses the same connection for half a second.
+    for (int more = 4;; more--)
+    {
+        const unsigned long asked = millis();
+        if (TinyGsmClient::connect(host, port, CELLULAR_CONNECT_TIMEOUT_S))
+        {
+            return 1;
+        }
+        if (more == 0 || millis() - asked >= 1000)
+        {
+            return 0;
+        }
+        coreDelay(500);
+    }
+}
+
+void CellularClient::stop()
+{
+    if (at == nullptr)
+    {
+        return;
+    }
+    rx.clear();
+    sock_available = 0;
+    got_data = false;
+    sock_connected = false;
+    if (silent)
+    {
+        return;
+    }
+    at->sendAT(GF("+CIPCLOSE="), mux);
+    if (at->waitResponse(5000L, GF(AT_NL "+CIPCLOSE:"), GFP(GSM_ERROR)) == 1 &&
+        hyphen::modem::sent(at->stream.readStringUntil('\n').c_str()) != 0)
+    {
+        at->waitResponse(200L); // it was closed already, then an ERROR follows
+    }
+}
+#endif
+
 Cellular::Cellular()
 #ifdef DUMP_AT_COMMANDS
     : debugger(SerialAT, SerialMon), modem(debugger), gsmClient(modem, 0), secondaryGsmClient(modem, 1)
 #else
-    : modem(SerialAT), gsmClient(modem, 0)
+    : modem(SerialAT), gsmClient(modem, 0), secondaryGsmClient(modem, 1)
 #endif
 {
     activeSim = SimType::SIM7600;
     connected = false;
     pinMode(CELLULAR_POWER_PIN, OUTPUT);
     pinMode(CELLULAR_POWER_PIN_AUX, OUTPUT);
-    digitalWrite(CELLULAR_POWER_PIN_AUX, HIGH);
+    digitalWrite(CELLULAR_POWER_PIN_AUX, LOW); // HIGH presses the modem's power key
 }
 
 TinyGsm &Cellular::getModem()
@@ -44,12 +145,10 @@ SecureClient &Cellular::getNewSecureClient()
 // Active NTP sync via AT+CNTP
 bool Cellular::syncTimeViaCNTP(float tz)
 {
-    // Enable network time update if supported
-    modem.sendAT("+CLTS=1");
-    modem.waitResponse();
     // Configure the NTP server and timezone offset (using pool.ntp.org and UTC offset 0)
     char cNTPCommand[64];
-    snprintf(cNTPCommand, sizeof(cNTPCommand), "+CNTP=\"pool.ntp.org\",%d", (int)tz * 4);
+    // in quarters of an hour: +5:30 is 22
+    snprintf(cNTPCommand, sizeof(cNTPCommand), "+CNTP=\"pool.ntp.org\",%d", (int)lroundf(tz * 4));
     modem.sendAT(cNTPCommand);
 
     if (modem.waitResponse() != 1)
@@ -60,14 +159,12 @@ bool Cellular::syncTimeViaCNTP(float tz)
 
     // Trigger NTP synchronization
     modem.sendAT("+CNTP");
-    if (modem.waitResponse(10000L, "+CNTP:") != 1)
+    // 0: the clock is set
+    if (modem.waitResponse(10000L, "+CNTP:") != 1 || modem.stream.readStringUntil('\n').toInt() != 0)
     {
         Log.warningln("NTP synchronization via CNTP failed.");
         return false;
     }
-
-    // Give the modem time to update its internal clock
-    coreDelay(3000);
 
     // Optionally, read the updated time for debugging
     String updatedTime = modem.getGSMDateTime(DATE_TIME);
@@ -89,6 +186,7 @@ bool Cellular::getTime(struct tm &timeinfo, float &timezone)
         return false;
     }
 
+    ModemHold hold;
     // First, attempt to actively sync time via AT+CNTP.
     // (Even if this fails, we try to get time from the modem's built-in methods.)
     bool syncOk = syncTimeViaCNTP(timezone);
@@ -158,7 +256,7 @@ bool Cellular::getTime(struct tm &timeinfo, float &timezone)
     timeinfo.tm_sec = second;
     timeinfo.tm_isdst = -1;
 
-    Log.notice(F("Time updated: %04d-%02d-%02d %02d:%02d:%02d, timezone: %.2f" CR),
+    Log.notice(F("Time updated: %d-%d-%d %d:%d:%d, timezone: %F" CR),
                year, month, day, hour, minute, second, timezone);
     return true;
 }
@@ -171,68 +269,139 @@ int Cellular::getBuildYear()
     return atoi(yearStr);
 }
 /**
- * @brief Get GPS data from modem
- * @todo This function is not yet implemented as my test unit does not seem to have a
- * working GPS module.
- * @return GPSData
+ * @brief Where the device is, as far as the modem knows
+ *
+ * Switches GPS on the first time and returns at once. Ask again later: from cold the
+ * modem needs about half a minute under the open sky, and the place is good when
+ * `valid` is true. What was found last stays, with its age.
  */
 GPSData Cellular::getGPSData()
 {
-    if (!isConnected())
+    powerUp(ASK_WAIT_MS); // on WiFi the modem is off. It answers in about 17 seconds
+    if (enableGPS())
     {
-        Log.errorln("Not connected to cellular network.");
-        return {0, 0, 0, 0};
-    }
-
-    if (!enableGPS())
-    {
-        Log.errorln("Failed to enable GPS.");
-        return {0, 0, 0, 0};
-    }
-    coreDelay(300);
-    GPSData data = {0, 0, 0, 0};
-
-    unsigned long startTime = millis();
-    const unsigned long timeout = 10000;
-
-    while (millis() - startTime < timeout)
-    {
-
-        if (modem.getGPS(&data.lat, &data.lon, &data.speed, &data.alt))
+        ModemHold hold(ASK_WAIT_MS);
+        hyphen::modem::Position now;
+        // After it lost the sky the modem goes on saying the last place, with its old time.
+        if (hold && hyphen::modem::position(modem.getGPSraw().c_str(), now) &&
+            (!placeKnown || now.time != place.time))
         {
-            // Check if we received a non-zero position
-            if (data.lat != 0.0 && data.lon != 0.0)
-            {
-                break;
-            }
+            place = now;
+            placeAt = millis();
+            placeKnown = true;
         }
-
-        coreDelay(300); // Wait a second before retrying
     }
-
-    Log.notice(F("RAW GPS %s" CR), modem.getGPSraw().c_str());
-    disableGPS();
+    GPSData data = {};
+    if (placeKnown)
+    {
+        data.lat = place.lat;
+        data.lon = place.lon;
+        data.speed = place.speed;
+        data.alt = place.altitude;
+        data.valid = true;
+        data.satellites = place.satellites;
+        data.hdop = place.hdop;
+        data.time = place.time;
+        data.ageMs = millis() - placeAt;
+    }
     return data;
 }
 
 // Power setup for the modem
 void Cellular::setupPower()
 {
-
-    coreDelay(10);
-    // pinMode(CELLULAR_POWER_PIN, OUTPUT);
+    digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
     digitalWrite(CELLULAR_POWER_PIN, HIGH);
+    coreDelay(300);
     // this is the action for the SIM7600, other sims may have different power requirements
-    // pinMode(CELLULAR_POWER_PIN_AUX, OUTPUT);
     digitalWrite(CELLULAR_POWER_PIN_AUX, HIGH);
     coreDelay(500);
     digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
-    /**
-     * @brief You can assign an interrupt
-     * on this pin indicate when the cellular module
-     * I ready to communicate
-     */
-    // pinMode(CELLULAR_IND_PIN, INPUT);
+}
+
+bool Cellular::powerUp(uint32_t waitMs)
+{
+    // Two tasks at the same time would press the key twice, and twice is off.
+    ModemHold hold(waitMs);
+    if (!hold || powerOn)
+    {
+        return powerOn;
+    }
+    tick.detach();
+#if CELLULAR_IND_PIN >= 0
+    pinMode(CELLULAR_IND_PIN, INPUT);
+#endif
+    setupPower();
+    SerialAT.end(); // or the size of the buffer can't be changed
+    SerialAT.setRxBufferSize(CELLULAR_UART_BUFFER);
+    SerialAT.begin(UART_BAUD, SERIAL_8N1, CELLULAR_PIN_RX, CELLULAR_PIN_TX);
+    // The longest pause inside one answer. The library waits this long for each of its ten
+    // connections, so with a full second a dead modem stops everything for 13 seconds.
+    SerialAT.setTimeout(150);
+    awake = false;
+    gpsOn = false;
+    powerOn = true;
+    return true;
+}
+
+bool Cellular::answers()
+{
+    ModemHold hold;
+    return modem.testAT(1500U);
+}
+
+// From power to the first answer a SIM7600 takes about 17 seconds.
+bool Cellular::waitUntilAwake()
+{
+    const unsigned long started = millis();
+    while (powerOn && !closing && millis() - started < MODEM_READY_TIMEOUT_MS)
+    {
+        if (answers())
+        {
+            Log.noticeln("Modem is ready after %l ms.", millis() - started);
+            awake = true;
+            return true;
+        }
+        coreDelay(500);
+    }
+    Log.errorln("The modem doesn't answer.");
+    return false;
+}
+
+// The supply goes when the modem has finished, and not before: it writes to its memory
+// while it switches off. Called by a timer, so that nobody has to wait for it.
+void Cellular::finishShutdown()
+{
+    if (!closing)
+    {
+        return;
+    }
+    const unsigned long since = millis() - closingSince;
+    bool off = since >= MODEM_SHUTDOWN_MS;
+#if CELLULAR_IND_PIN >= 0
+    off = off || (indicates && since >= 3000 && digitalRead(CELLULAR_IND_PIN) == LOW);
+#endif
+    if (off)
+    {
+        digitalWrite(CELLULAR_POWER_PIN, LOW);
+        digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
+        cutAt = millis();
+        powerOn = false;
+        closing = false;
+    }
+}
+
+void Cellular::waitForShutdown()
+{
+    while (closing)
+    {
+        coreDelay(100);
+    }
+    // a modem that hangs has to lose all its power
+    while (!powerOn && cutAt != 0 && millis() - cutAt < MODEM_POWER_OFF_SETTLE_MS)
+    {
+        coreDelay(100);
+    }
 }
 
 bool Cellular::init()
@@ -262,8 +431,9 @@ bool Cellular::setFunctionality(int func)
 {
     String cmd = String("+CFUN=") + String(func);
     Log.noticeln("Configuring Functionality context: %s", cmd.c_str());
+    ModemHold hold;
     modem.sendAT(cmd.c_str());
-    if (modem.waitResponse(5000L, "OK") != 1)
+    if (modem.waitResponse(10000L) != 1)
     {
         Log.errorln("Failed to function mode");
         return false;
@@ -274,24 +444,51 @@ bool Cellular::setFunctionality(int func)
 // Turn on the modem
 bool Cellular::on()
 {
-    setupPower();
-    SerialAT.begin(UART_BAUD, SERIAL_8N1, CELLULAR_PIN_RX, CELLULAR_PIN_TX);
-    powerOn = true;
-    return initModem();
+    waitForShutdown();
+    powerUp();
+    if (awake && !answers())
+    {
+        rouse();
+    }
+    return waitUntilAwake() && initModem();
 }
-// Turn off the modem
+// Turn off the modem. Returns at once, the modem takes a few more seconds.
 bool Cellular::off()
 {
-    modem.poweroff(); // graceful AT power-down (bounded by TinyGSM's internal timeout)
     connected = false;
-    powerOn = false;
-    // Authoritative hardware power-down: drop main power and the PWRKEY line, then
-    // hold so a wedged/unresponsive modem fully discharges before the next cold
-    // start (a bare AT poweroff can't recover a hung modem).
-    digitalWrite(CELLULAR_POWER_PIN, LOW);
-    digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
-    coreDelay(MODEM_POWER_OFF_SETTLE_MS);
-    Log.infoln("[diag] cellular powered down (settle %d ms)", (int)MODEM_POWER_OFF_SETTLE_MS);
+    if (closing)
+    {
+        return true;
+    }
+    if (!powerOn)
+    {
+        digitalWrite(CELLULAR_POWER_PIN, LOW);
+        digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
+        return true;
+    }
+    bool polite = false;
+    if (awake)
+    {
+        ModemHold hold;
+#if CELLULAR_IND_PIN >= 0
+        indicates = digitalRead(CELLULAR_IND_PIN) == HIGH; // or it says nothing on this board
+#endif
+        polite = modem.testAT(1500U) && modem.poweroff();
+    }
+    awake = false;
+    gpsOn = false;
+    // One that doesn't answer won't switch itself off either.
+    closingSince = polite ? millis() : millis() - MODEM_SHUTDOWN_MS;
+    closing = true;
+    if (polite)
+    {
+        tick.attach_ms(250, +[](Cellular *modem) { modem->finishShutdown(); }, this);
+    }
+    else
+    {
+        finishShutdown();
+    }
+    Log.infoln("[diag] cellular switched off, it %s", polite ? "answered" : "was silent");
     return true;
 }
 
@@ -339,69 +536,72 @@ bool Cellular::factoryReset()
     return true;
 }
 
-void Cellular::setSimRegistration()
+// The gentle help for a modem that is silent. It was told to expect a message and didn't
+// get all of it, so it takes everything it hears for the rest. Blank lines do no harm when
+// it was something else.
+bool Cellular::rouse()
 {
-    modem.sendAT("+CREG=2"); // get unsolicited network-registration events
-    modem.waitResponse();
-    modem.sendAT("+CGREG=2"); // same for GPRS registration
-    modem.waitResponse();
-    // now explicitly ask the SIM to PS-attach
-    modem.sendAT("+CGATT=1"); // Packet-domain attach
-    modem.waitResponse(5000); // give it up to 5 s
+    ModemHold hold;
+    uint8_t blank[100];
+    memset(blank, '\r', sizeof(blank));
+    for (int i = 0; i < 16; i++) // more than the longest message
+    {
+        modem.stream.write(blank, sizeof(blank));
+    }
+    modem.stream.flush();
+    coreDelay(300);
+    modem.streamClear();
+    const bool worked = modem.testAT(3000U);
+    Log.warningln("[diag] the modem was silent, %s", worked ? "it answers again" : "and still is");
+    return worked;
 }
 
 // Initialize the modem
 bool Cellular::initModem()
 {
-    connectionAttempts++;
-    Log.noticeln("Connection attempt: %d", connectionAttempts);
-    unsigned long startTime = millis();
-    bool modemReady = false;
-    while (millis() - startTime < MODEM_READY_TIMEOUT_MS)
-    { // Wait up to MODEM_READY_TIMEOUT_MS for the modem to answer AT
-        if (!powerOn)
+    {
+        ModemHold hold;
+        if (!modem.init())
         {
-            break;
+            Log.errorln("The modem can't use its SIM card.");
+            return false;
         }
-        Log.noticeln("Waiting for modem to be ready...");
-        if (modem.testAT(1000U))
-        { // Check if modem responds
-            Log.noticeln("Modem is ready.");
-            modemReady = true;
-            break;
-        }
-        coreDelay(1000);
     }
+    return unlockSim() && setupNetwork();
+}
 
-    if (!modemReady)
+// A SIM card takes three wrong PINs and is then locked for good. So a PIN is only tried
+// while there are two tries left, and the last one is for somebody who knows it.
+bool Cellular::unlockSim()
+{
+    ModemHold hold;
+    if (modem.getSimStatus() == SimStatus::SIM_READY)
     {
-
+        return true;
+    }
+    if (simPin.length() == 0 || pinRefused)
+    {
+        Log.errorln(pinRefused ? "The SIM card refused its PIN." : "The SIM card wants a PIN.");
         return false;
     }
-
-    if (modemReady && connectionAttempts >= maxConnectionAttempts && factoryReset())
+#ifdef TINY_GSM_MODEM_SIM7600
+    String tries;
+    if (ask("+SPIC", tries) && hyphen::modem::pinTriesLeft(tries.c_str()) == 1)
     {
-        connectionAttempts = 0;
-        Log.noticeln("RESTORING MODEM FACTORY DEFAULT");
-    }
-    coreDelay(500);
-    if (!modem.init())
-    {
-        Log.errorln("Failed to initialize modem.");
+        Log.errorln("One try left for the PIN of the SIM card, it isn't used.");
+        pinRefused = true;
         return false;
     }
-
-    if (modem.getSimStatus() != SimStatus::SIM_READY && simPin)
-    {
-        modem.simUnlock(simPin.c_str());
-    }
-
-    return setupNetwork();
+#endif
+    modem.simUnlock(simPin.c_str());
+    pinRefused = modem.getSimStatus() != SimStatus::SIM_READY;
+    return !pinRefused;
 }
 
 bool Cellular::setSimPin(const char *sPin)
 {
     simPin = String(sPin);
+    pinRefused = false;
     return reload();
 }
 bool Cellular::setApn(const char *setApn)
@@ -410,77 +610,94 @@ bool Cellular::setApn(const char *setApn)
     return reload();
 }
 
+// Only when something is wrong. A connection that works says so itself, and a check every
+// minute and a half costs about a megabyte a day.
 bool Cellular::internetPathTest()
 {
-    // const char *testHost = "tls-v1-2.badssl.com"; // reliable public endpoint
-    const char *testHost = CELLULAR_TEST_URL;
-    // const uint16_t testPort = 1012;               // TLS port for this host
-    const uint16_t testPort = CELLULAR_TEST_PORT; // TLS port for this host
-    const unsigned long timeoutMs = 10000UL;      // 10 second timeout
-
-    // Use a “new” client to avoid interfering with main client
-    Client &rawClient = getNewClient();
-    // SecureClient &sslClient = getNewSecureClient();
-    // sslClient.setClient(&rawClient);
-
-    rawClient.setTimeout(timeoutMs / 1000);
-
-    Log.noticeln("Internet path test: connecting to %s:%u", testHost, testPort);
-    if (!rawClient.connect(testHost, testPort))
-    {
-        Log.errorln("Internet path test: connect to %s:%u failed", testHost, testPort);
-        rawClient.stop(); // release the socket even on a failed connect
-        return false;
-    }
-
-    // Optionally send a minimal HTTP HEAD request — this ensures data path is working
-    // Minimal HTTP HEAD request
-    String req = String("HEAD / HTTP/1.1\r\nHost: ") + testHost +
-                 "\r\nConnection: close\r\n\r\n";
-    rawClient.print(req);
-
-    unsigned long startMs = millis();
-    while (millis() - startMs < timeoutMs)
-    {
-        if (rawClient.available())
-        {
-            String line = rawClient.readStringUntil('\n');
-            Log.noticeln("Internet path test: got response: %s", line.c_str());
-            rawClient.stop();
-            return true;
-        }
-        delay(10);
-    }
-
-    Log.warningln("Internet path test: no response within %lu ms", timeoutMs);
-    rawClient.stop();
-    return false;
+#ifdef CELLULAR_TEST_URL
+    const char *host = CELLULAR_TEST_URL;
+#ifdef CELLULAR_TEST_PORT
+    const uint16_t port = CELLULAR_TEST_PORT;
+#else
+    const uint16_t port = 80;
+#endif
+#else
+    const char *host = hyphen::own::text("broker");
+    const uint16_t port = (uint16_t)hyphen::own::number("port");
+#endif
+    ModemHold hold;
+    Client &other = getNewClient();
+    const unsigned long started = millis();
+    const bool there = other.connect(host, port);
+    other.stop();
+    Log.noticeln("[diag] the server %s, asked for %l ms", there ? "can be reached" : "can't be reached",
+                 millis() - started);
+    return there;
 }
 
 bool Cellular::maintain()
 {
-#ifdef NO_CELLULAR_TEST_INTERVAL_MAINTAIN
-    return isConnected();
-#else
+    const bool there = isConnected();
+    Log.infoln("[diag] cellular: connected=%d signal=%d", there, getSignalQuality());
+    return there;
+}
 
-    Log.noticeln("Maintaining cellular connection...");
-    unsigned long now = millis();
-    if (lastTestMs != 0 && now - lastTestMs < CELLULAR_TEST_INTERVAL_MS)
-    {
-        return isConnected(); // Skip test if interval not reached
-    }
-
-    lastTestMs = now;
-    bool reg = isConnected();
-    Log.infoln("[diag] cellular probe: reg=%d signal=%d", reg, getSignalQuality());
-    if (!reg || !internetPathTest())
+bool Cellular::reachable()
+{
+    if (!isConnected() || !internetPathTest())
     {
         return false;
     }
+    ladder.works();
     return true;
-
-#endif
 }
+
+bool Cellular::recover()
+{
+    while (awake && trying)
+    {
+        hyphen::modem::State state;
+        state.answers = answers();
+        state.registered = state.answers && isRegistered();
+        state.data = state.registered && isDataOpen();
+        bool worked = false;
+        switch (ladder.next(state, millis()))
+        {
+        case Step::NOTHING:
+            Log.noticeln("[diag] recover: the modem is fine, the server isn't");
+            return true;
+        case Step::WAIT:
+            Log.noticeln("[diag] recover: waiting for the network to return");
+            worked = waitRegistered(CELLULAR_SIGNAL_RETURN_MS);
+            break;
+        case Step::REOPEN:
+            Log.noticeln("[diag] recover: opening the internet service again");
+            worked = true;
+            break;
+        case Step::RADIO:
+            Log.noticeln("[diag] recover: switching the radio off and on");
+            worked = restartRadio() && waitRegistered(NETWORK_REGISTRATION_TIMEOUT_MS);
+            break;
+        case Step::ROUSE:
+            worked = rouse();
+            break;
+        case Step::POWER:
+            Log.noticeln("[diag] recover: switching the modem off and on");
+            return false;
+        }
+        if (worked)
+        {
+            closeData();
+            if (openData())
+            {
+                ladder.helped(millis());
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void Cellular::setClient()
 {
     gsmClient.init(&modem, 0);
@@ -494,59 +711,153 @@ void Cellular::restore()
 // Connect to the network
 bool Cellular::connect()
 {
-    if (!modem.waitForNetwork(NETWORK_REGISTRATION_TIMEOUT_MS))
-    {
-        Log.errorln("Network connection failed.");
-        return false;
-    }
+    return waitRegistered(NETWORK_REGISTRATION_TIMEOUT_MS) && openData();
+}
 
+bool Cellular::ask(const char *command, String &answer, uint32_t timeoutMs)
+{
+    ModemHold hold;
+    answer = "";
+    modem.sendAT(command);
+    return modem.waitResponse(timeoutMs, answer) == 1;
+}
+
+// On 4G the one counts, on 2G and 3G the other.
+bool Cellular::isRegistered()
+{
+    String answer;
+    return (ask("+CEREG?", answer) && hyphen::modem::registered(hyphen::modem::registration(answer.c_str()))) ||
+           (ask("+CGREG?", answer) && hyphen::modem::registered(hyphen::modem::registration(answer.c_str())));
+}
+
+bool Cellular::waitRegistered(unsigned long timeoutMs)
+{
+    const unsigned long started = millis();
+    unsigned long said = started;
+    while (awake && trying)
+    {
+        if (isRegistered())
+        {
+            Log.noticeln("[diag] the network took the modem after %l ms", millis() - started);
+            return true;
+        }
+        if (millis() - started >= timeoutMs)
+        {
+            break;
+        }
+        if (millis() - said >= 15000)
+        {
+            said = millis();
+            Log.noticeln("[diag] looking for a network for %l ms, signal=%d", said - started, getSignalQuality());
+        }
+        coreDelay(1000);
+    }
+    Log.errorln("No network took the modem. Check the APN, the SIM card and the antenna.");
+    return false;
+}
+
+#ifdef TINY_GSM_MODEM_SIM7600
+bool Cellular::isDataOpen()
+{
+    String answer;
+    return ask("+NETOPEN?", answer) && hyphen::modem::dataOpen(answer.c_str());
+}
+
+// What the library does for this is left out on purpose. It writes the APN only after the
+// modem was registered, and it makes the modem wait 75 seconds before it sends a lost
+// packet again.
+bool Cellular::openData()
+{
+    ModemHold hold;
+    if (!isDataOpen())
+    {
+        String answer;
+        char command[64];
+        ask("+CIPMODE=0", answer);
+        ask("+CIPSENDMODE=0", answer);
+        // tries, delay, -, errors as numbers, header +RECEIVE, -, earliest resend
+        snprintf(command, sizeof(command), "+CIPCCFG=10,0,0,0,1,0,%lu", (unsigned long)CELLULAR_TCP_RESEND_MS);
+        ask(command, answer);
+        ask("+CIPTIMEOUT=75000,15000,15000", answer);
+        modem.sendAT("+NETOPEN");
+        if (modem.waitResponse(75000L, GF(AT_NL "+NETOPEN:")) != 1 ||
+            modem.stream.readStringUntil('\n').toInt() != 0)
+        {
+            Log.errorln("The internet service of the modem doesn't open.");
+            return false;
+        }
+    }
+    setClient();
+    connected = true;
+    return true;
+}
+
+void Cellular::closeData()
+{
+    connected = false;
+    if (!awake || !answers())
+    {
+        return;
+    }
+    ModemHold hold;
+    modem.sendAT("+NETCLOSE");
+    if (modem.waitResponse(20000L, GF(AT_NL "+NETCLOSE:")) == 1)
+    {
+        modem.stream.readStringUntil('\n');
+        modem.waitResponse(200L); // an ERROR follows when it was closed already
+    }
+}
+#else
+bool Cellular::isDataOpen() { return modem.isGprsConnected(); }
+bool Cellular::openData()
+{
+    ModemHold hold;
     if (!modem.gprsConnect(apn.c_str(), gprsUser, gprsPass))
     {
         return false;
     }
-
-    uint8_t count = 0;
-    const uint8_t maxRetries = NETWORK_ATTACH_RETRIES;
-    connected = false;
-    while (!connected && count < maxRetries)
-    {
-        connected = modem.isNetworkConnected();
-        if (count > 0 && !connected)
-        {
-            Log.errorln("Network connection failed. Retrying...");
-        }
-        coreDelay(1000);
-        count++;
-    }
-
-    if (connected)
-    {
-        Log.noticeln("Network connected. %s", String(connected ? "true" : "false").c_str());
-        setClient();
-        connectionAttempts = 0;
-    }
-
-    return connected;
+    setClient();
+    connected = true;
+    return true;
 }
+void Cellular::closeData()
+{
+    connected = false;
+    if (awake)
+    {
+        ModemHold hold;
+        modem.gprsDisconnect();
+    }
+}
+#endif
 
 // Disconnect from the network
 void Cellular::disconnect()
 {
-    modem.gprsDisconnect();
-    connected = false;
+    closeData();
 }
 
 // Clear GPRS credentials
 bool Cellular::clearCredentials()
 {
-    modem.gprsDisconnect();
-    return !modem.isGprsConnected();
+    closeData();
+    return !isDataOpen();
 }
 
-// Check network connection status
+// Registered is not enough: after a break the modem is registered again and its internet
+// service stays closed.
 bool Cellular::isConnected()
 {
-    return modem.isNetworkConnected();
+    if (!awake)
+    {
+        return false;
+    }
+    ModemHold hold(ASK_WAIT_MS);
+    if (hold)
+    {
+        connected = isDataOpen() && isRegistered();
+    }
+    return connected;
 }
 
 // Get the active SIM type
@@ -578,14 +889,27 @@ bool Cellular::keepAlive(uint8_t seconds)
 // Enable GPS functionality
 bool Cellular::enableGPS()
 {
-    return modem.enableGPS();
+    if (gpsOn)
+    {
+        return true;
+    }
+    ModemHold hold(ASK_WAIT_MS);
+    if (!hold || !powerOn || closing || (!awake && !modem.testAT(300U)))
+    {
+        return false; // later
+    }
+    String answer;
+    // Switching it on twice is an error.
+    gpsOn = (ask("+CGPS?", answer) && answer.indexOf("+CGPS: 1") >= 0) || modem.enableGPS();
+    return gpsOn;
 }
 
 // Disable GPS functionality
 bool Cellular::disableGPS()
 {
-    // modem.sendAT("+CGNSPWR=0");
-    return modem.disableGPS();
+    ModemHold hold;
+    gpsOn = false;
+    return !powerOn || closing || modem.disableGPS();
 }
 
 // Set up the network mode for LTE/GSM
@@ -611,55 +935,127 @@ bool Cellular::setupNetwork()
 54 – WCDMA+LTE Only
  *
  */
-    return modem.setNetworkMode(NETWORK_MODE); // Automatic mode (GSM and LTE)
+    ModemHold hold;
+    bool changed = false;
+    const int16_t mode = modem.getNetworkMode();
+    if (mode > 0 && mode != NETWORK_MODE)
+    {
+        changed = modem.setNetworkMode(NETWORK_MODE);
+    }
+#ifdef TINY_GSM_MODEM_SIM7600
+    // 4G asks for the APN while it registers. With a wrong one the network refuses, and
+    // the modem falls back to 2G after a minute and a half. The modem remembers it, so
+    // this is only needed the first time and after a change.
+    String answer;
+    char known[101];
+    if (ask("+CGDCONT?", answer, 3000) &&
+        (!hyphen::modem::apn(answer.c_str(), 1, known, sizeof(known)) || !apn.equalsIgnoreCase(known)))
+    {
+        modem.sendAT(GF("+CGDCONT=1,\"IP\",\""), apn, '"');
+        changed = modem.waitResponse() == 1 || changed;
+        Log.noticeln("The APN of the modem is now %s", apn.c_str());
+    }
+#endif
+    return !changed || restartRadio();
+}
+
+bool Cellular::restartRadio()
+{
+    ModemHold hold;
+    if (!setFunctionality(4))
+    {
+        return false;
+    }
+    coreDelay(1000);
+    return setFunctionality(1);
+}
+
+// What never changes is asked once. The heartbeat asks for it every time.
+String Cellular::once(String &kept, String (Cellular::*read)())
+{
+    ModemHold hold(ASK_WAIT_MS);
+    if (!hold)
+    {
+        return String();
+    }
+    if (kept.length() == 0 && awake)
+    {
+        kept = (this->*read)();
+    }
+    return kept;
 }
 
 String Cellular::getModemInfo()
 {
-    return modem.getModemInfo();
+    ModemHold hold(ASK_WAIT_MS);
+    return hold && awake ? modem.getModemInfo() : String();
+}
+
+String Cellular::getModemModel()
+{
+    return once(model, &Cellular::readModel);
 }
 
 String Cellular::getIMSI()
 {
-    return modem.getIMSI();
+    return once(imsi, &Cellular::readImsi);
 }
 
 String Cellular::getLocalIP()
 {
-    return modem.getLocalIP();
+    ModemHold hold(ASK_WAIT_MS);
+    return hold && awake ? modem.getLocalIP() : String();
 }
 
 String Cellular::getIMEI()
 {
-    return modem.getIMEI();
+    return once(imei, &Cellular::readImei);
 }
 
 String Cellular::getOperator()
 {
-    return modem.getOperator();
+    ModemHold hold(ASK_WAIT_MS);
+    return hold && awake ? modem.getOperator() : String();
 }
 
 int16_t Cellular::getNetworkMode()
 {
-    return modem.getNetworkMode();
+    ModemHold hold(ASK_WAIT_MS);
+    if (hold && awake)
+    {
+        lastMode = modem.getNetworkMode();
+    }
+    return lastMode;
 }
 
 String Cellular::getSimCCID()
 {
-    return modem.getSimCCID();
+    return once(ccid, &Cellular::readCcid);
 }
 
 String Cellular::getProvider()
 {
-    return modem.getProvider();
+    ModemHold hold(ASK_WAIT_MS);
+    return hold && awake ? modem.getProvider() : String();
 }
 
 float Cellular::getTemperature()
 {
-    return modem.getTemperature();
+    ModemHold hold(ASK_WAIT_MS);
+    if (hold && awake)
+    {
+        lastTemperature = modem.getTemperature();
+    }
+    return lastTemperature;
 }
 
+// 0 to 31, 99: unknown
 int16_t Cellular::getSignalQuality()
 {
-    return modem.getSignalQuality();
+    ModemHold hold(ASK_WAIT_MS);
+    if (hold && awake)
+    {
+        lastSignal = modem.getSignalQuality();
+    }
+    return awake ? lastSignal : 99;
 }

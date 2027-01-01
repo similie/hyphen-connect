@@ -48,6 +48,9 @@ public:
     bool off() override;
     bool keepAlive(uint8_t maxRetries) override;
     bool maintain() override;
+    bool recover() override;
+    bool reachable() override;
+    void keepTrying(bool on) override;
     Client &getClient() override;
     SecureClient &secureClient() override;
     Client &getNewClient() override;
@@ -61,6 +64,8 @@ public:
     // (GPSData, Cellular&, WiFiConnection&) and are excluded from the host build.
     GPSData getLocation();
     Connection &getConnection(ConnectionClass);
+    // nullptr when this board was told to use WiFi only
+    Cellular *cellular();
     bool updateApn(const char *);
     bool updateSimPin(const char *);
     bool addWifiNetwork(const char *, const char *);

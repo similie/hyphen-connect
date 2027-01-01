@@ -77,6 +77,14 @@ public:
     virtual bool getTime(struct tm &, float &) = 0;
     virtual bool powerSave(bool) = 0;
     virtual void restore() = 0;
+    // ---- for the background task, they may take minutes ----
+    // It lost its network. Get it back without switching everything off and on. False:
+    // that didn't help, or this kind of connection has no such way.
+    virtual bool recover() { return false; }
+    // The server didn't answer. True: the network itself works.
+    virtual bool reachable() { return maintain(); }
+    // False: nobody waits for the connection any more, so stop waiting for a network.
+    virtual void keepTrying(bool) {}
     // Default returns self; concrete transports override. Defining this inline
     // (rather than leaving it as an undefined key function) ensures the vtable
     // for Connection is always emitted — clang otherwise drops it.

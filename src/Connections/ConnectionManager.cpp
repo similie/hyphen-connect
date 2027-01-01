@@ -95,6 +95,10 @@ bool ConnectionManager::connect()
     else if (currentConnection != nullptr && !currentConnection->isConnected())
     {
         Log.noticeln("Current connection is not connected. Attempting to reconnect...");
+        if (currentConnection->recover())
+        {
+            return true;
+        }
         currentConnection->disconnect();
         currentConnection->off(); // Power off the current connection
         if (currentConnection->init())
@@ -190,6 +194,26 @@ bool ConnectionManager::maintain()
 {
     Log.noticeln("Maintaining connection...");
     return currentConnection && currentConnection->maintain();
+}
+
+bool ConnectionManager::recover()
+{
+    Connection *now = currentConnection;
+    return now && now->recover();
+}
+
+bool ConnectionManager::reachable()
+{
+    Connection *now = currentConnection;
+    return now && now->reachable();
+}
+
+void ConnectionManager::keepTrying(bool on)
+{
+    for (auto &conn : connections)
+    {
+        conn->keepTrying(on);
+    }
 }
 
 Client &ConnectionManager::getClient()
@@ -289,20 +313,31 @@ Connection &ConnectionManager::getConnection(ConnectionClass findConnection)
     static Cellular dummy;
     return dummy;
 }
+Cellular *ConnectionManager::cellular()
+{
+    for (auto &conn : connections)
+    {
+        if (conn->getClass() == ConnectionClass::CELLULAR)
+        {
+            return static_cast<Cellular *>(conn.get());
+        }
+    }
+    return nullptr;
+}
 GPSData ConnectionManager::getLocation()
 {
-    Cellular &cellConn = (Cellular &)getConnection(ConnectionClass::CELLULAR);
-    return cellConn.getGPSData();
+    Cellular *modem = cellular();
+    return modem ? modem->getGPSData() : GPSData{};
 }
 bool ConnectionManager::updateApn(const char *apn)
 {
-    Cellular &cellConn = (Cellular &)getConnection(ConnectionClass::CELLULAR);
-    return cellConn.setApn(apn);
+    Cellular *modem = cellular();
+    return modem && modem->setApn(apn);
 }
 bool ConnectionManager::updateSimPin(const char *simPin)
 {
-    Cellular &cellConn = (Cellular &)getConnection(ConnectionClass::CELLULAR);
-    return cellConn.setSimPin(simPin);
+    Cellular *modem = cellular();
+    return modem && modem->setSimPin(simPin);
 }
 bool ConnectionManager::addWifiNetwork(const char *ssid, const char *password)
 {

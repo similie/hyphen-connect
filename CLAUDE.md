@@ -59,7 +59,8 @@ HyphenConnect            public API; forwards everything to the managers below
 
 Key abstractions (each has a pure-virtual base; add a new transport by implementing these):
 - **`Connection`** (`include/connections/Connection.h`) — transport lifecycle (`connect/maintain/init/keepAlive`) plus factory methods returning `Client&` / `SecureClient&`.
-- **`SecureClient`** — a uniform TLS-client interface. Both transports provide a concrete wrapper (`WiFiSecureClient`, `CellularSecureClient`) that forwards to the platform TLS client; the cellular one guards every call with a recursive FreeRTOS mutex.
+- **`SecureClient`** — a uniform TLS-client interface. Both transports provide a concrete wrapper (`WiFiSecureClient`, `CellularSecureClient`) that forwards to the platform TLS client; the cellular one guards every call with a recursive FreeRTOS mutex. That mutex (`ModemHold` in `Cellular.h`) is shared with everything else that talks to the modem: take it before you call `getModem()`. Getters wait for it for 300 ms at most and give the last known value.
+- **Cellular, from the bottom up** — `CellularClient` (sends and closes itself, because the library gives up after a second and goes on as if nothing had happened) → `PatientClient` (pieces of 1400 bytes, `-1` instead of `0` when it is over, otherwise the TLS library loops forever) → `CellularSecureClient`. What the modem answers and which step helps next (`Ladder`) are pure functions in `ModemTalk.h`, tested natively.
 - **`Processor`** (`include/processors/Processor.h`) — the messaging layer; `SecureMQTTProcessor` is the only implementation.
 
 `ConnectionType` (`WIFI_PREFERRED`, `CELLULAR_PREFERRED`, `WIFI_ONLY`, `CELLULAR_ONLY`, `NONE`) is passed to the `HyphenConnect` constructor and decides which `Connection`(s) `ConnectionManager` instantiates and how it fails over.
@@ -112,7 +113,7 @@ Defaults are defined with `#ifndef` guards in the relevant headers; override in 
 - `TINY_GSM_MODEM_SIM7600` + `CELLULAR_*` pins / `CELLULAR_APN` / `GSM_SIM_PIN` / `NETWORK_MODE` — cellular modem wiring & radio mode (LilyGO T-PCIE pinout).
 - `MQTT_IOT_ENDPOINT` / `MQTT_IOT_PORT` / `DEVICE_PUBLIC_ID` — broker + device identity (current default endpoint is AWS IoT, port 8883, mTLS).
 - `DEFAULT_WIFI_SSID` / `DEFAULT_WIFI_PASS` — seed WiFi credentials (escape spaces, e.g. `\"My\ SSID\"`).
-- Opt-in flags: `INSECURE_MQTT` (plain client, no TLS), `DUMP_AT_COMMANDS` (StreamDebugger AT trace), `HYPHEN_WIFI_AP_ENABLE` (SoftAP via `staMode()`), `NO_CELLULAR_TEST_INTERVAL_MAINTAIN` (skip periodic cellular reachability probe).
+- Opt-in flags: `INSECURE_MQTT` (plain client, no TLS), `DUMP_AT_COMMANDS` (StreamDebugger AT trace), `HYPHEN_WIFI_AP_ENABLE` (SoftAP via `staMode()`).
 
 ## Conventions
 

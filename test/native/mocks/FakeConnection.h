@@ -25,6 +25,7 @@ class FakeConnection : public Connection {
   bool defaultInit = true;
   bool defaultConnected = true;
   bool defaultMaintain = true;
+  bool defaultRecover = false;  // as WiFi: there is no gentle way
 
   // recorded interactions
   std::vector<std::string> events;
@@ -62,6 +63,11 @@ class FakeConnection : public Connection {
     maintainCalls++;
     return pop(maintainScript, defaultMaintain);
   }
+  bool recover() override {
+    events.emplace_back(defaultRecover ? "recover:true" : "recover:false");
+    return defaultRecover;
+  }
+  void keepTrying(bool on) override { events.emplace_back(on ? "try" : "give up"); }
   void restore() override {}
   bool powerSave(bool) override { return true; }
   bool getTime(struct tm&, float&) override { return false; }

@@ -2,8 +2,19 @@
 #include <Ticker.h>
 #include "connections/Connection.h"
 #include "OwnSettings.h"
+#include "ModemTalk.h"
+#include "connections/PatientClient.h"
 #define SerialMon Serial
 #define SerialAT Serial1
+// How the modem library reads. Its own values are made for small chips: 64 bytes at a
+// time, which is eighty questions to the modem for one TLS handshake, and waiting
+// without ever letting go of the processor, which trips the watchdog of core 0.
+#ifndef TINY_GSM_RX_BUFFER
+#define TINY_GSM_RX_BUFFER 1024
+#endif
+#ifndef TINY_GSM_YIELD_MS
+#define TINY_GSM_YIELD_MS 1
+#endif
 #include <TinyGsmClient.h>
 #ifdef DUMP_AT_COMMANDS
 #include <StreamDebugger.h>
@@ -19,18 +30,12 @@
 #define cellular_h
 
 #ifndef NETWORK_MODE
-NETWORK_MODE 2
+#define NETWORK_MODE 2
 #endif
 
-#ifndef CELLULAR_TEST_URL
-#define CELLULAR_TEST_URL "ping.similie.com"
-#endif
-#ifndef CELLULAR_TEST_PORT
-#define CELLULAR_TEST_PORT 80
-#endif
-
-#ifndef CELLULAR_TEST_INTERVAL_MS
-#define CELLULAR_TEST_INTERVAL_MS 90000 // 1.5 minute
+// Shows whether the modem is switched on. -1: not connected on this board.
+#ifndef CELLULAR_IND_PIN
+#define CELLULAR_IND_PIN 36
 #endif
 
 // Bounds on the (blocking) modem bring-up/recovery sequence. Named so the
@@ -39,10 +44,27 @@ NETWORK_MODE 2
 #define MODEM_READY_TIMEOUT_MS 60000 // max wait for the modem to answer AT
 #endif
 #ifndef NETWORK_REGISTRATION_TIMEOUT_MS
-#define NETWORK_REGISTRATION_TIMEOUT_MS 20000 // max wait for network registration
+// A SIM that roams asks several networks in turn. Two minutes are normal the first time,
+// and cutting the power before that makes it start all over again.
+#define NETWORK_REGISTRATION_TIMEOUT_MS 180000
 #endif
-#ifndef NETWORK_ATTACH_RETRIES
-#define NETWORK_ATTACH_RETRIES 10 // GPRS attach confirmations (1s apart)
+#ifndef CELLULAR_SIGNAL_RETURN_MS
+#define CELLULAR_SIGNAL_RETURN_MS 60000 // a network that was lost: how long the modem may look for it by itself
+#endif
+#ifndef MODEM_SHUTDOWN_MS
+#define MODEM_SHUTDOWN_MS 26000 // longest time a SIM7600 needs to switch itself off (hardware manual)
+#endif
+#ifndef CELLULAR_CONNECT_TIMEOUT_S
+#define CELLULAR_CONNECT_TIMEOUT_S 30 // opening one connection to a server
+#endif
+#ifndef CELLULAR_HANDSHAKE_TIMEOUT_S
+#define CELLULAR_HANDSHAKE_TIMEOUT_S 60 // the encrypted greeting. Slow on 2G
+#endif
+#ifndef CELLULAR_TCP_RESEND_MS
+#define CELLULAR_TCP_RESEND_MS 1000 // a lost packet is sent again after this, at the earliest
+#endif
+#ifndef CELLULAR_UART_BUFFER
+#define CELLULAR_UART_BUFFER 4096 // what the modem may say while nobody listens
 #endif
 #ifndef MODEM_POWER_OFF_SETTLE_MS
 #define MODEM_POWER_OFF_SETTLE_MS 2000 // hold after power-down so a wedged modem fully discharges before a cold restart
@@ -55,30 +77,84 @@ NETWORK_MODE 2
 
 typedef struct
 {
-    float lat;
-    float lon;
-    float speed;
-    float alt;
+    float lat;            // degrees, south is negative
+    float lon;            // degrees, west is negative
+    float speed;          // knots
+    float alt;            // metres above the sea
+    bool valid;           // false: it hasn't found its place yet, the values mean nothing
+    uint8_t satellites;
+    float hdop;           // how good it is: below 2 is good, above 10 is a guess
+    uint32_t time;        // when, in seconds since 1970 (UTC)
+    unsigned long ageMs;  // how long ago that was
 } GPSData;
+
+// The modem does one thing at a time, and the main loop, the background task and
+// Bluetooth all may ask it something. Whoever holds this may talk.
+class ModemHold
+{
+public:
+    explicit ModemHold(uint32_t waitMs = portMAX_DELAY)
+        : got(xSemaphoreTakeRecursive(mutex(), waitMs == portMAX_DELAY ? portMAX_DELAY : pdMS_TO_TICKS(waitMs)) == pdTRUE) {}
+    ~ModemHold()
+    {
+        if (got)
+            xSemaphoreGiveRecursive(mutex());
+    }
+    ModemHold(const ModemHold &) = delete;
+    ModemHold &operator=(const ModemHold &) = delete;
+    explicit operator bool() const { return got; }
+
+private:
+    const bool got;
+    static SemaphoreHandle_t mutex()
+    {
+        static SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
+        return m;
+    }
+};
+
+// One connection through the modem. Sending is done here and not by the library: that
+// gives the modem one second to take a message and to say so, goes on as if nothing
+// had happened when it takes longer, and sends it twice or leaves the modem waiting for
+// the rest of a message.
+class CellularClient : public TinyGsmClient
+{
+public:
+    CellularClient() {}
+    CellularClient(TinyGsm &modem, uint8_t mux) : TinyGsmClient(modem, mux) {}
+#ifdef TINY_GSM_MODEM_SIM7600
+    using TinyGsmClient::connect;
+    using TinyGsmClient::write;
+    int connect(const char *host, uint16_t port) override;
+    size_t write(uint8_t b) override { return write(&b, 1); }
+    // How many bytes it took. 0: none, try again. PatientClient::BROKEN: it's over.
+    size_t write(const uint8_t *buf, size_t size) override;
+    // Waits until the modem has closed it. Opening it again before that fails.
+    void stop() override;
+    int available() override;
+    int read(uint8_t *buf, size_t size) override;
+    int read() override
+    {
+        uint8_t c;
+        return read(&c, 1) == 1 ? c : -1;
+    }
+    uint8_t connected() override { return silent ? 0 : TinyGsmClient::connected(); }
+
+private:
+    // The modem didn't answer. Asking again costs four seconds each time, and the main
+    // loop asks often. So this connection is over, until it is opened again.
+    bool silent = false;
+    bool wentSilent(unsigned long asked) { return silent = millis() - asked >= 2000; }
+#endif
+};
 
 class CellularSecureClient : public SecureClient, private SSLClient
 {
 private:
     bool _stopped = true;
 
-    // RAII helper that takes/releases a recursive mutex
-    struct Lock
-    {
-        Lock() { xSemaphoreTakeRecursive(mutex(), portMAX_DELAY); }
-        ~Lock() { xSemaphoreGiveRecursive(mutex()); }
-    };
-
-    // Singleton recursive mutex for all SSLClient calls
-    static SemaphoreHandle_t &mutex()
-    {
-        static SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
-        return m;
-    }
+    typedef ModemHold Lock;
+    PatientClient patient;
 
 public:
     CellularSecureClient() = default;
@@ -110,8 +186,9 @@ public:
     void setClient(Client *client) override
     {
         Lock l;
-        SSLClient::setHandshakeTimeout(10000);
-        SSLClient::setClient(client);
+        patient.use(client);
+        SSLClient::setHandshakeTimeout(CELLULAR_HANDSHAKE_TIMEOUT_S); // seconds
+        SSLClient::setClient(&patient);
     }
 
     // PSK / insecure / verify / handshake timeout
@@ -136,21 +213,24 @@ public:
         SSLClient::setHandshakeTimeout(t);
     }
 
-    // Connect: clears _stopped on success
+    // The library calls stop() itself when it fails, and only that cleans up. It must not
+    // count as stopped before, or the next connection goes on inside the broken one.
     int connect(IPAddress ip, uint16_t port) override
     {
         Lock l;
+        _stopped = false;
         int rc = SSLClient::connect(ip, port);
-        if (rc == 1)
-            _stopped = false;
+        if (rc != 1)
+            stop();
         return rc;
     }
     int connect(const char *host, uint16_t port) override
     {
         Lock l;
+        _stopped = false;
         int rc = SSLClient::connect(host, port);
-        if (rc == 1)
-            _stopped = false;
+        if (rc != 1)
+            stop();
         return rc;
     }
 
@@ -245,15 +325,23 @@ public:
     void restore() override;
     bool init();
     bool maintain();
+    // Whether the server can be reached at all. Asks once, costs about 200 bytes.
     bool internetPathTest();
+    bool reachable() override;
+    bool recover() override;
+    void keepTrying(bool on) override { trying = on; }
     TinyGsm &getModem();
     Client &getClient() override;
     SecureClient &secureClient() override;
     Client &getNewClient() override;
     SecureClient &getNewSecureClient() override;
+    // GPS works without a network, but not without a view of the sky.
+    // It stays on until it is switched off: from cold it needs half a minute outside, and
+    // much longer behind a window.
     bool enableGPS();
     bool disableGPS();
     bool getCellularTime(struct tm &);
+    // Switches GPS on if it is off, and says what it knows now. Never waits for it.
     GPSData getGPSData();
     Connection &connection() override { return *this; }
     ConnectionClass getClass() { return ConnectionClass::CELLULAR; }
@@ -262,6 +350,7 @@ public:
     String getIMSI();
     String getLocalIP();
     String getModemInfo();
+    String getModemModel();
     String getOperator();
     String getProvider();
     int16_t getNetworkMode();
@@ -280,30 +369,61 @@ private:
     StreamDebugger debugger;
 #endif
     String simPin = String(hyphen::own::text("sim_pin"));
-    TinyGsmClient gsmClient;
+    CellularClient gsmClient;
     CellularSecureClient sslClient;
-    TinyGsmClient secondaryGsmClient;
+    CellularClient secondaryGsmClient;
     CellularSecureClient secondarySslClient;
     uint8_t CELLULAR_CID = 1; // Connection ID for TinyGsmClient
     TinyGsm modem;
     Ticker tick;
     SimType activeSim;
-    bool connected;
+    volatile bool connected;
     String apn = String(hyphen::own::text("apn"));
     void setClient();
     const char *gprsUser = "";
     const char *gprsPass = "";
-    bool powerOn = false;
+    volatile bool powerOn = false; // the supply is on
+    volatile bool awake = false;   // and it has answered since
+    volatile bool trying = true;   // false: whoever waits for a network stops waiting
+    volatile bool closing = false; // it switches itself off, the supply goes after that
+    bool indicates = false;        // CELLULAR_IND_PIN says something on this board
+    unsigned long closingSince = 0;
+    unsigned long cutAt = 0;
     uint8_t keepAliveInterval; // Store the delay interval in seconds
     TaskHandle_t keepAliveHandle = NULL;
-    uint8_t connectionAttempts = 0;
-    unsigned long lastTestMs = 0;
-    const uint8_t maxConnectionAttempts = 5;
+    hyphen::modem::Ladder ladder;
+    bool pinRefused = false;
+    bool gpsOn = false;
+    bool placeKnown = false;
+    hyphen::modem::Position place;
+    unsigned long placeAt = 0;
+    // Asked once, they never change
+    String imei, imsi, ccid, model;
+    int16_t lastSignal = 99, lastMode = 0;
+    float lastTemperature = 0;
+    bool powerUp(uint32_t waitMs = portMAX_DELAY);
+    bool waitUntilAwake();
+    bool answers();
     bool initModem();
+    bool unlockSim();
     void setupPower();
+    void finishShutdown();
+    void waitForShutdown();
     bool setupNetwork();
+    bool restartRadio();
+    bool rouse();
+    bool isRegistered();
+    bool waitRegistered(unsigned long timeoutMs);
+    bool isDataOpen();
+    bool openData();
+    void closeData();
+    bool ask(const char *command, String &answer, uint32_t timeoutMs = 1000);
+    String once(String &kept, String (Cellular::*read)());
+    String readImei() { return modem.getIMEI(); }
+    String readImsi() { return modem.getIMSI(); }
+    String readCcid() { return modem.getSimCCID(); }
+    String readModel() { return modem.getModemModel(); }
     int getBuildYear();
     bool syncTimeViaCNTP(float tz);
-    void setSimRegistration();
 };
 #endif

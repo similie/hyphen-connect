@@ -145,7 +145,33 @@ Until the connection is back, `isConnected()` and `ready()` are false, and `publ
 
 `disconnect()` and `connectionOff()` don't wait for an attempt that is under way either. The radio goes off when that attempt is over.
 
-On a cellular connection the regular check of the internet path (`CELLULAR_TEST_INTERVAL_MS`) still runs inside `hyphen.loop()`, because the modem can only do one thing at a time. When the path is dead, that single check can take more than a minute. The repair after it runs in the background.
+On a cellular connection the modem gets help in steps, from gentle to rough: wait for the network to return, open its internet service again, switch its radio off and on, and only then switch the modem off and on. Most breaks end with the first two, which take seconds. When the modem is fine and only the server is away, the modem is left alone. A modem that doesn't answer can hold up `hyphen.loop()` once, for about five seconds.
+
+### Cellular
+
+```
+CELLULAR_APN "internet"
+```
+
+The APN must be the one of your SIM card, not of the network it roams in. With a wrong one 4G refuses the modem, and it falls back to 2G after a minute and a half or doesn't connect at all. The modem remembers its APN, so the first start with a new one takes about half a minute longer.
+
+From no power to a connection with the broker takes about half a minute, 17 seconds of that is the modem starting. A SIM card that roams can need two minutes for its very first registration.
+
+If it doesn't connect, set the log level to `LOG_LEVEL_NOTICE` and look for the lines with `[diag]`. `DUMP_AT_COMMANDS` shows everything that is said to the modem.
+
+### Location
+
+```cpp
+GPSData here = hyphen.getLocation();
+if (here.valid)
+{
+    Serial.printf("%.6f, %.6f, %u satellites, %lu s ago\n", here.lat, here.lon, here.satellites, here.ageMs / 1000);
+}
+```
+
+The first call switches on the GPS of the modem. No call waits for it: ask again every few seconds or minutes until `valid` is true. It keeps the last place it found, `ageMs` says how old that is.
+
+It needs its own antenna, in the socket for GNSS or GPS and not in one of the two for the network, and a view of the sky. From cold it then takes about half a minute outside, much longer behind a window, and it may never work indoors. An active antenna needs a modem card that supplies it with power. It doesn't need a network, and on WiFi the modem is switched on for it.
 
 ### One Firmware for Many Boards
 
@@ -220,8 +246,8 @@ CELLULAR_PIN_RX 26
 CELLULAR_POWER_PIN_AUX 4
 // What is the pin for controlling the cellular power
 CELLULAR_POWER_PIN 25
-// What is the pin for controlling when cellular is on or off
-CELLULAR_IND_PIN=36
+// The pin that shows whether the modem is on, -1 if your board has none
+CELLULAR_IND_PIN 36
 // the keep alive interval in seconds. This is used to keep the connection alive with the cloud.
 MQTT_KEEP_ALIVE_INTERVAL 30
 // the interval for calling connection maintenance
@@ -265,13 +291,16 @@ NETWORK_MODE 2
 51 – GSM+LTE Only
 54 – WCDMA+LTE Only
 */
-CELLULAR_TEST_URL "ping.similie.com" // we check a path to reinforce the connection
-CELLULAR_TEST_PORT 80 // the path tcp port, we and not using the secure connection
-CELLULAR_TEST_INTERVAL_MS 60000 // we test every 1 minute and default to isConnected
-NO_CELLULAR_TEST_INTERVAL_MAINTAIN // optional bypass flag to avoid the test interval feature
+CELLULAR_TEST_URL "example.com" // what to reach to know that the internet works, when your broker doesn't answer. Default: the broker
+CELLULAR_TEST_PORT 80 // its port
 MODEM_READY_TIMEOUT_MS 60000 // max time to wait for the modem to answer AT during bring-up
-NETWORK_REGISTRATION_TIMEOUT_MS 20000 // max time to wait for cellular network registration
-NETWORK_ATTACH_RETRIES 10 // GPRS attach confirmation retries (1s apart) during connect
+MODEM_SHUTDOWN_MS 26000 // the modem switches itself off before its supply is cut. Longest time it gets for that
+NETWORK_REGISTRATION_TIMEOUT_MS 180000 // max time to wait for cellular network registration
+CELLULAR_SIGNAL_RETURN_MS 60000 // a lost network: how long the modem may look for it before it gets help
+CELLULAR_CONNECT_TIMEOUT_S 30 // max time to open one connection
+CELLULAR_HANDSHAKE_TIMEOUT_S 60 // max time for the encrypted greeting, slow on 2G
+CELLULAR_TCP_RESEND_MS 1000 // a lost packet is sent again after this time, at the earliest
+CELLULAR_UART_BUFFER 4096 // bytes the modem may say while nobody listens
 MODEM_POWER_OFF_SETTLE_MS 2000 // hold after power-down so a wedged modem fully discharges before a cold restart
 HYPHEN_REREGISTER_ON_RECONNECT // define to re-publish the function/variable catalog on every reconnect (default: only on first connect)
 ```
