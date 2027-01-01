@@ -13,7 +13,7 @@
 #endif
 
 #ifndef FUNCTION_COUNT_MAX
-#define FUNCTION_COUNT_MAX 20 // maximum number of functions that can be registered
+#define FUNCTION_COUNT_MAX 32 // maximum number of functions that can be registered
 #endif
 
 #ifndef FUNCTION_REGISTRATION_SECONDS

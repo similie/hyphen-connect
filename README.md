@@ -270,7 +270,7 @@ MQTT_DEVICE_PRIVATE_KEY "-----BEGIN RSA PRIVATE KEY-----\nMIIDWTCCAkGgAwIBAgIUI7
 MQTT_CA_CERTIFICATE_NAME "/root-ca.pem"
 MQTT_DEVICE_CERTIFICATE_NAME "/device-cert.pem"
 MQTT_DEVICE_PRIVATE_KEY_NAME="/private-key.pem"
-FUNCTION_COUNT_MAX 20 // max number of functions that hyphen connect supports
+FUNCTION_COUNT_MAX 32 // max number of functions that hyphen connect supports
 HYPHEN_THREADED // connect, and repair a broken connection, in a task on core 0. See "When the Connection Drops"
 NETWORK_MODE 2
 /* SIM7600 Series
