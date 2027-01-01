@@ -48,7 +48,9 @@ public:
     bool off() override;
     bool keepAlive(uint8_t maxRetries) override;
     bool maintain() override;
-    bool recover() override;
+    bool recover(bool others = false) override;
+    bool looksAfterItself() override;
+    void serverReached() override;
     bool reachable() override;
     void keepTrying(bool on) override;
     Client &getClient() override;

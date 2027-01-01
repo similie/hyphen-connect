@@ -145,7 +145,7 @@ Until the connection is back, `isConnected()` and `ready()` are false, and `publ
 
 `disconnect()` and `connectionOff()` don't wait for an attempt that is under way either. The radio goes off when that attempt is over.
 
-On a cellular connection the modem gets help in steps, from gentle to rough: wait for the network to return, open its internet service again, switch its radio off and on, and only then switch the modem off and on. Most breaks end with the first two, which take seconds. When the modem is fine and only the server is away, the modem is left alone. A modem that doesn't answer can hold up `hyphen.loop()` once, for about five seconds.
+On a cellular connection the modem gets help in steps, from gentle to rough: wait for the network to return, open its internet service again, switch its radio off and on, and only then switch the modem off and on. Most breaks end with the first two, which take seconds. When the modem is fine and only the server is away, the modem is left alone, apart from one try an hour. With WiFi as the other connection only the steps that take seconds are tried, then WiFi gets its turn. A modem that doesn't answer can hold up `hyphen.loop()` once, for about five seconds.
 
 ### Cellular
 

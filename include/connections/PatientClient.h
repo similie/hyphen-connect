@@ -32,19 +32,21 @@ class PatientClient : public Client {
     inner_ = client;
     missing_ = false;
   }
+  // It is known that the connection is gone, nobody has to find out.
+  void over() { over_ = true; }
 
   int connect(IPAddress ip, uint16_t port) override {
-    missing_ = false;
+    missing_ = over_ = false;
     return inner_ ? inner_->connect(ip, port) : 0;
   }
   int connect(const char *host, uint16_t port) override {
-    missing_ = false;
+    missing_ = over_ = false;
     return inner_ ? inner_->connect(host, port) : 0;
   }
 
   size_t write(uint8_t b) override { return write(&b, 1); }
   size_t write(const uint8_t *buf, size_t size) override {
-    if (inner_ == nullptr) {
+    if (inner_ == nullptr || over_) {
       return BROKEN;
     }
     if (size == 0) {
@@ -64,8 +66,8 @@ class PatientClient : public Client {
   }
 
   int read(uint8_t *buf, size_t size) override {
-    if (inner_ == nullptr) {
-      return -1;
+    if (inner_ == nullptr || over_) {
+      return size > 0 ? -1 : 0;
     }
     const int got = inner_->read(buf, size);
     if (got > 0) {
@@ -79,7 +81,7 @@ class PatientClient : public Client {
     return read(&b, 1) == 1 ? b : -1;
   }
 
-  int available() override { return inner_ ? inner_->available() : 0; }
+  int available() override { return inner_ && !over_ ? inner_->available() : 0; }
   int peek() override { return inner_ ? inner_->peek() : -1; }
   void flush() override {
     if (inner_) inner_->flush();
@@ -87,7 +89,7 @@ class PatientClient : public Client {
   void stop() override {
     if (inner_) inner_->stop();
   }
-  uint8_t connected() override { return inner_ ? inner_->connected() : 0; }
+  uint8_t connected() override { return inner_ && !over_ ? inner_->connected() : 0; }
   operator bool() override { return inner_ != nullptr; }
 
  private:
@@ -105,5 +107,6 @@ class PatientClient : public Client {
 
   Client *inner_ = nullptr;
   bool missing_ = false;
+  volatile bool over_ = false;
   unsigned long missingSince_ = 0;
 };

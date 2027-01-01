@@ -113,21 +113,42 @@ private:
     }
 };
 
-// One connection through the modem. Sending is done here and not by the library: that
-// gives the modem one second to take a message and to say so, goes on as if nothing
-// had happened when it takes longer, and sends it twice or leaves the modem waiting for
-// the rest of a message.
+// The serial line to the modem, as the modem library sees it
+class ModemLine : public Stream
+{
+public:
+    explicit ModemLine(Stream &wire) : wire(wire) {}
+    int available() override { return wire.available(); }
+    int peek() override { return wire.peek(); }
+    int read() override
+    {
+        const int c = wire.read();
+        return c < 0 ? c : (uint8_t)ear.hear((char)c);
+    }
+    size_t write(uint8_t b) override { return wire.write(b); }
+    size_t write(const uint8_t *buf, size_t size) override { return wire.write(buf, size); }
+    void flush() override { wire.flush(); }
+
+    Stream &wire; // for what isn't meant for the library
+    hyphen::modem::Ear ear;
+};
+
+// One connection through the modem. Sending and receiving are done here and not by the
+// library. That gives the modem one second to take a message and to say so, and goes on
+// as if nothing had happened when it takes longer: the message goes out twice, or the
+// modem waits for the rest of it. And it waits a second for each byte that got lost on
+// the way from the modem, a thousand seconds when it restarts in the middle.
 class CellularClient : public TinyGsmClient
 {
 public:
     CellularClient() {}
-    CellularClient(TinyGsm &modem, uint8_t mux) : TinyGsmClient(modem, mux) {}
+    CellularClient(TinyGsm &modem, uint8_t mux, ModemLine &line) : TinyGsmClient(modem, mux), line(&line) {}
 #ifdef TINY_GSM_MODEM_SIM7600
     using TinyGsmClient::connect;
     using TinyGsmClient::write;
     int connect(const char *host, uint16_t port) override;
     size_t write(uint8_t b) override { return write(&b, 1); }
-    // How many bytes it took. 0: none, try again. PatientClient::BROKEN: it's over.
+    // How many bytes it took
     size_t write(const uint8_t *buf, size_t size) override;
     // Waits until the modem has closed it. Opening it again before that fails.
     void stop() override;
@@ -138,9 +159,15 @@ public:
         uint8_t c;
         return read(&c, 1) == 1 ? c : -1;
     }
-    uint8_t connected() override { return silent ? 0 : TinyGsmClient::connected(); }
+    uint8_t connected() override;
 
 private:
+    // The network closed the internet service since this connection was opened
+    bool closed() const { return line == nullptr || line->ear.closed() != closedBefore; }
+    ModemLine *line = nullptr;
+    uint32_t closedBefore = 0;
+    size_t send(const uint8_t *buf, size_t size);
+    int fetch();
     // The modem didn't answer. Asking again costs four seconds each time, and the main
     // loop asks often. So this connection is over, until it is opened again.
     bool silent = false;
@@ -155,6 +182,12 @@ private:
 
     typedef ModemHold Lock;
     PatientClient patient;
+
+public:
+    // The modem closed all its connections
+    void over() { patient.over(); }
+
+private:
 
 public:
     CellularSecureClient() = default;
@@ -299,7 +332,9 @@ public:
     {
         if (_stopped)
             return 0;
-        Lock l;
+        Lock l(300);
+        if (!l)
+            return 1; // somebody is busy with it, and a timer that asks must not wait
         return SSLClient::connected();
     }
     operator bool() override
@@ -328,7 +363,9 @@ public:
     // Whether the server can be reached at all. Asks once, costs about 200 bytes.
     bool internetPathTest();
     bool reachable() override;
-    bool recover() override;
+    bool recover(bool others) override;
+    bool looksAfterItself() override { return true; }
+    void serverReached() override;
     void keepTrying(bool on) override { trying = on; }
     TinyGsm &getModem();
     Client &getClient() override;
@@ -368,6 +405,9 @@ private:
 #ifdef DUMP_AT_COMMANDS
     StreamDebugger debugger;
 #endif
+    ModemLine line;
+#ifdef DUMP_AT_COMMANDS
+#endif
     String simPin = String(hyphen::own::text("sim_pin"));
     CellularClient gsmClient;
     CellularSecureClient sslClient;
@@ -393,7 +433,9 @@ private:
     TaskHandle_t keepAliveHandle = NULL;
     hyphen::modem::Ladder ladder;
     bool pinRefused = false;
-    bool gpsOn = false;
+    volatile bool inUse = false;   // for the internet, so somebody looks after it
+    unsigned long heardAt = 0;     // when it answered while it is only used for GPS
+    uint8_t inVain = 0;            // the server could be reached and it still didn't work
     bool placeKnown = false;
     hyphen::modem::Position place;
     unsigned long placeAt = 0;
@@ -418,7 +460,7 @@ private:
     bool openData();
     void closeData();
     bool ask(const char *command, String &answer, uint32_t timeoutMs = 1000);
-    String once(String &kept, String (Cellular::*read)());
+    String once(String &kept, String (Cellular::*read)(), bool (*right)(const char *));
     String readImei() { return modem.getIMEI(); }
     String readImsi() { return modem.getIMSI(); }
     String readCcid() { return modem.getSimCCID(); }

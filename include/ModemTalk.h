@@ -16,6 +16,7 @@ namespace modem {
 // ---- answers ----
 
 // What follows "+NAME:" in an answer, without leading blanks. nullptr: not there.
+// With the colon in the name, because a modem that restarted repeats the question first.
 inline const char *after(const char *answer, const char *name) {
   const char *at = answer ? strstr(answer, name) : nullptr;
   if (at == nullptr) {
@@ -45,7 +46,7 @@ inline bool registered(int status) { return status == 1 || status == 5; }
 // The modem's own internet service. It closes by itself when the network goes away
 // and stays closed when the network returns, although the modem is registered again.
 inline bool dataOpen(const char *answer) {
-  const char *at = after(answer, "+NETOPEN");
+  const char *at = after(answer, "+NETOPEN:");
   return at != nullptr && *at == '1';
 }
 
@@ -55,16 +56,77 @@ inline int sent(const char *receipt) {
   return last == nullptr ? -1 : atoi(last + 1);
 }
 
+// The head of received data, " 2,0,384,1200": 384 bytes follow and 1200 are left. 1: here
+// it is. 0: this is only the news that something arrived. -1: not understood.
+inline int received(const char *head, int &coming, int &left) {
+  char *at = nullptr;
+  const long mode = strtol(head, &at, 10);
+  if (at == head || *at != ',') {
+    return -1;
+  }
+  if (mode == 1) {
+    return 0;
+  }
+  strtol(at + 1, &at, 10);  // which connection
+  if (mode != 2 || *at != ',') {
+    return -1;
+  }
+  coming = (int)strtol(at + 1, &at, 10);
+  if (*at != ',' || coming < 0) {
+    return -1;
+  }
+  left = (int)strtol(at + 1, &at, 10);
+  return left < 0 ? -1 : 1;
+}
+
+// Listens for "+CIPEVENT": the network closed the internet service, and all connections
+// with it. The modem library must not see it. It answers by closing the service once more,
+// in the middle of whatever was going on, and waits a minute for a word that doesn't come.
+class Ear {
+ public:
+  // The letter to pass on
+  char hear(char c) {
+    static const char NEWS[] = "+CIPEVENT";
+    at_ = c == NEWS[at_] ? at_ + 1 : c == NEWS[0] ? 1 : 0;
+    if (NEWS[at_] != '\0') {
+      return c;
+    }
+    at_ = 0;
+    closed_++;
+    return 't';
+  }
+  // How often it was closed so far
+  uint32_t closed() const { return closed_; }
+
+ private:
+  uint8_t at_ = 0;
+  volatile uint32_t closed_ = 0;
+};
+
+// IMEI, IMSI and the number of the SIM card. Something else that the modem says at the
+// same moment can end up in their place, and they are only asked once.
+inline bool isNumber(const char *text) {
+  size_t length = 0;
+  for (const char *c = text; *c != '\0'; c++, length++) {
+    const bool digit = (*c >= '0' && *c <= '9') || ((*c == 'F' || *c == 'f') && length >= 18);
+    if (!digit) {
+      return false;
+    }
+  }
+  return length >= 14 && length <= 22;
+}
+inline bool isName(const char *text) { return *text != '\0' && *text != '+' && strchr(text, ':') == nullptr; }
+
 // How often the PIN may still be tried: "+SPIC: 3,10,3,10" -> 3. -1: it doesn't say.
 inline int pinTriesLeft(const char *answer) {
-  const char *at = after(answer, "+SPIC");
+  const char *at = after(answer, "+SPIC:");
   return at == nullptr ? -1 : atoi(at);
 }
 
 // The access point name of one context: +CGDCONT: 1,"IP","internet","0.0.0.0",0,0
 inline bool apn(const char *answer, int context, char *out, size_t size) {
   const char *at = answer;
-  while ((at = after(at, "+CGDCONT")) != nullptr) {
+  while ((at = after(at, "+CGDCONT:")) != nullptr) {
     if (atoi(at) != context) {
       continue;
     }

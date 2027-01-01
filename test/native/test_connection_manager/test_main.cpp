@@ -113,6 +113,47 @@ void test_single_connection_sets_class() {
   TEST_ASSERT_EQUAL_INT((int)ConnectionClass::CELLULAR, (int)mgr.getClass());
 }
 
+// A modem finds its network again by itself. Switching it off and on comes last.
+void test_recovering_comes_before_switching_off() {
+  auto cell = std::make_unique<FakeConnection>(ConnectionClass::CELLULAR);
+  FakeConnection* p = cell.get();
+  cell->defaultConnected = true;
+  ConnectionManager mgr(makeList(std::move(cell), nullptr), ConnectionType::CELLULAR_ONLY);
+  TEST_ASSERT_TRUE(mgr.init());
+
+  p->defaultConnected = false;
+  p->defaultRecover = true;
+  TEST_ASSERT_TRUE(mgr.connect());
+  TEST_ASSERT_EQUAL_INT(0, p->offCalls);
+  TEST_ASSERT_FALSE(p->lastOthers);  // it is the only one, so it may take its time
+
+  p->defaultRecover = false;
+  mgr.connect();
+  TEST_ASSERT_TRUE(p->offCalls >= 1);
+}
+
+void test_with_another_connection_recovering_is_short() {
+  auto cell = std::make_unique<FakeConnection>(ConnectionClass::CELLULAR);
+  auto wifi = std::make_unique<FakeConnection>(ConnectionClass::WIFI);
+  FakeConnection* p = cell.get();
+  cell->defaultConnected = true;
+  ConnectionManager mgr(makeList(std::move(cell), std::move(wifi)), ConnectionType::CELLULAR_PREFERRED);
+  TEST_ASSERT_TRUE(mgr.init());
+  p->defaultRecover = true;
+  TEST_ASSERT_TRUE(mgr.recover());
+  TEST_ASSERT_TRUE(p->lastOthers);
+}
+
+void test_recovering_without_a_connection() {
+  ConnectionManager mgr(makeList(std::make_unique<FakeConnection>(ConnectionClass::CELLULAR), nullptr),
+                        ConnectionType::CELLULAR_ONLY);
+  TEST_ASSERT_FALSE(mgr.recover());
+  TEST_ASSERT_FALSE(mgr.reachable());
+  TEST_ASSERT_FALSE(mgr.looksAfterItself());
+  mgr.serverReached();
+  mgr.keepTrying(false);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_failover_skips_dead_connection_and_selects_next);
@@ -121,5 +162,8 @@ int main(int, char**) {
   RUN_TEST(test_maintain_reflects_current_connection_health);
   RUN_TEST(test_client_accessors_safe_without_current_connection);
   RUN_TEST(test_single_connection_sets_class);
+  RUN_TEST(test_recovering_comes_before_switching_off);
+  RUN_TEST(test_with_another_connection_recovering_is_short);
+  RUN_TEST(test_recovering_without_a_connection);
   return UNITY_END();
 }

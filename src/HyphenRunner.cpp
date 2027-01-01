@@ -209,10 +209,18 @@ void HyphenRunner::isUp(unsigned long since)
     Log.noticeln("[diag] connection established in %lu ms (heap=%u, stack left=%u)",
                  millis() - since, (unsigned)ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
     hyphen->manager.setLastAlive();
+    hyphen->connection.serverReached();
 }
 
 void HyphenRunner::tearDown()
 {
+    if (keeper.wanted() && hyphen->connection.looksAfterItself() && hyphen->connection.isConnected())
+    {
+        // The network works, so it is the server. Switching the modem off doesn't help that.
+        Log.warningln("[diag] the server doesn't answer, the network stays (attempts=%u)", hyphen->getConnectAttempts());
+        hyphen->processor.disconnect();
+        return;
+    }
     Log.warningln("[diag] tearing down + power-cycling (attempts=%u heap=%u)",
                   hyphen->getConnectAttempts(), (unsigned)ESP.getFreeHeap());
     hyphen->processor.disconnect();

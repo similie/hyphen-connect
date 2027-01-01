@@ -25,6 +25,7 @@ class FakeConnection : public Connection {
   bool defaultInit = true;
   bool defaultConnected = true;
   bool defaultMaintain = true;
+  bool lastOthers = false;
   bool defaultRecover = false;  // as WiFi: there is no gentle way
 
   // recorded interactions
@@ -63,7 +64,8 @@ class FakeConnection : public Connection {
     maintainCalls++;
     return pop(maintainScript, defaultMaintain);
   }
-  bool recover() override {
+  bool recover(bool others) override {
+    lastOthers = others;
     events.emplace_back(defaultRecover ? "recover:true" : "recover:false");
     return defaultRecover;
   }

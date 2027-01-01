@@ -79,8 +79,14 @@ public:
     virtual void restore() = 0;
     // ---- for the background task, they may take minutes ----
     // It lost its network. Get it back without switching everything off and on. False:
-    // that didn't help, or this kind of connection has no such way.
-    virtual bool recover() { return false; }
+    // that didn't help, or this kind of connection has no such way. others: there is
+    // another connection to try, so only do what takes seconds.
+    virtual bool recover(bool others) { return false; }
+    // True: it knows itself when it has to be switched off and on. Nobody else should do
+    // that while it has a network, because then the trouble is the server.
+    virtual bool looksAfterItself() { return false; }
+    // Everything works, up to the server.
+    virtual void serverReached() {}
     // The server didn't answer. True: the network itself works.
     virtual bool reachable() { return maintain(); }
     // False: nobody waits for the connection any more, so stop waiting for a network.

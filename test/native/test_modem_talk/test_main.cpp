@@ -33,6 +33,58 @@ void test_internet_service() {
   TEST_ASSERT_FALSE(dataOpen("\r\nERROR\r\n"));
 }
 
+// A modem that restarted by itself repeats every question before it answers.
+void test_answers_with_the_question_in_front() {
+  char name[32];
+  TEST_ASSERT_TRUE(dataOpen("AT+NETOPEN?\r\r\n+NETOPEN: 1\r\n\r\nOK\r\n"));
+  TEST_ASSERT_FALSE(dataOpen("AT+NETOPEN?\r\r\n+NETOPEN: 0\r\n\r\nOK\r\n"));
+  TEST_ASSERT_EQUAL_INT(5, registration("AT+CEREG?\r\r\n+CEREG: 0,5\r\n\r\nOK\r\n"));
+  TEST_ASSERT_EQUAL_INT(3, pinTriesLeft("AT+SPIC\r\r\n+SPIC: 3,10,3,10\r\n\r\nOK\r\n"));
+  TEST_ASSERT_TRUE(apn("AT+CGDCONT?\r\r\n+CGDCONT: 1,\"IP\",\"internet\",\"0.0.0.0\",0,0\r\n", 1, name, sizeof(name)));
+  TEST_ASSERT_EQUAL_STRING("internet", name);
+}
+
+void test_received() {
+  int coming = -5, left = -5;
+  TEST_ASSERT_EQUAL_INT(1, received(" 2,0,384,1200\r", coming, left));
+  TEST_ASSERT_EQUAL_INT(384, coming);
+  TEST_ASSERT_EQUAL_INT(1200, left);
+  TEST_ASSERT_EQUAL_INT(0, received(" 1,0\r", coming, left));  // news, in between
+  for (const char *odd : {"", " 2,0\r", " 2,0,384\r", " 2,0,-4,0\r", " 4,0,384\r", "OK"}) {
+    TEST_ASSERT_EQUAL_INT(-1, received(odd, coming, left));
+  }
+}
+
+// The library must not see it, everything else has to arrive as it is.
+void test_hides_the_closed_network_from_the_library() {
+  Ear ear;
+  char out[80];
+  const char *in = "\r\n+CIPRXGET: 1,0\r\n+CIP+CIPEVENT: NETWORK CLOSED UNEXPECTEDLY\r\n";
+  size_t i = 0;
+  for (; in[i] != '\0'; i++) {
+    out[i] = ear.hear(in[i]);
+  }
+  out[i] = '\0';
+  TEST_ASSERT_EQUAL_STRING("\r\n+CIPRXGET: 1,0\r\n+CIP+CIPEVENt: NETWORK CLOSED UNEXPECTEDLY\r\n", out);
+  TEST_ASSERT_EQUAL_UINT32(1, ear.closed());
+  for (const char *c = "+CIPEVENT+CIPEVEN"; *c != '\0'; c++) {
+    ear.hear(*c);
+  }
+  TEST_ASSERT_EQUAL_UINT32(2, ear.closed());
+}
+
+// Asked once and kept, so nothing else may end up in their place.
+void test_numbers_and_names() {
+  TEST_ASSERT_TRUE(isNumber("860000000000001"));
+  TEST_ASSERT_TRUE(isNumber("8944000000000000001F"));
+  for (const char *no : {"", "+CIPRXGET: 1,0", "OK", "ERROR", "86000", "860000000000001 OK", "FFFFFFFFFFFFFFF"}) {
+    TEST_ASSERT_FALSE(isNumber(no));
+  }
+  TEST_ASSERT_TRUE(isName("SIMCOM_SIM7600G-H"));
+  TEST_ASSERT_FALSE(isName("+CIPRXGET: 1,0"));
+  TEST_ASSERT_FALSE(isName(""));
+}
+
 void test_receipt() {
   TEST_ASSERT_EQUAL_INT(1400, sent(" 0,1400,1400\r"));
   TEST_ASSERT_EQUAL_INT(0, sent(" 0,1400,0\r"));
@@ -200,6 +252,10 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_registration);
   RUN_TEST(test_internet_service);
+  RUN_TEST(test_answers_with_the_question_in_front);
+  RUN_TEST(test_received);
+  RUN_TEST(test_hides_the_closed_network_from_the_library);
+  RUN_TEST(test_numbers_and_names);
   RUN_TEST(test_receipt);
   RUN_TEST(test_pin_tries);
   RUN_TEST(test_apn);

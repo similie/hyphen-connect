@@ -145,6 +145,23 @@ void test_an_error_below_is_passed_on() {
   TEST_ASSERT_EQUAL_INT(-1, client.read(data, 5));
 }
 
+// The modem closed everything and is open again: no waiting, until the next connect.
+void test_over_is_over() {
+  Modem modem;
+  PatientClient client;
+  client.use(&modem);
+  modem.waiting = 5;
+  client.over();
+  TEST_ASSERT_EQUAL_INT(0, client.available());
+  TEST_ASSERT_EQUAL_INT(0, client.connected());
+  TEST_ASSERT_EQUAL_INT(-1, client.read(data, 5));
+  TEST_ASSERT_EQUAL_INT(-1, (int)client.write(data, 5));
+  TEST_ASSERT_EQUAL_INT(0, modem.asked);
+  client.connect("server", 1);
+  TEST_ASSERT_EQUAL_INT(5, client.read(data, 5));
+  TEST_ASSERT_EQUAL_INT(5, (int)client.write(data, 5));
+}
+
 // The encryption asks with an empty buffer whether there is something.
 void test_asking_for_nothing_is_no_error() {
   Modem modem;
@@ -167,6 +184,7 @@ int main() {
   RUN_TEST(test_closed_is_an_error_but_only_when_sure);
   RUN_TEST(test_what_came_before_the_end_is_still_read);
   RUN_TEST(test_an_error_below_is_passed_on);
+  RUN_TEST(test_over_is_over);
   RUN_TEST(test_asking_for_nothing_is_no_error);
   return UNITY_END();
 }

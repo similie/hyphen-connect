@@ -95,7 +95,7 @@ bool ConnectionManager::connect()
     else if (currentConnection != nullptr && !currentConnection->isConnected())
     {
         Log.noticeln("Current connection is not connected. Attempting to reconnect...");
-        if (currentConnection->recover())
+        if (recover())
         {
             return true;
         }
@@ -196,10 +196,24 @@ bool ConnectionManager::maintain()
     return currentConnection && currentConnection->maintain();
 }
 
-bool ConnectionManager::recover()
+bool ConnectionManager::recover(bool)
 {
     Connection *now = currentConnection;
-    return now && now->recover();
+    return now && now->recover(connections.size() > 1);
+}
+
+bool ConnectionManager::looksAfterItself()
+{
+    Connection *now = currentConnection;
+    return now && now->looksAfterItself();
+}
+
+void ConnectionManager::serverReached()
+{
+    if (Connection *now = currentConnection)
+    {
+        now->serverReached();
+    }
 }
 
 bool ConnectionManager::reachable()

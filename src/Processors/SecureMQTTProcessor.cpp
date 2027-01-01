@@ -372,7 +372,10 @@ bool SecureMQTTProcessor::setupSecureConnection()
             connectCount = 0;
             certsCached = false;
             disconnect();
-            connection.disconnect();
+            if (!connection.looksAfterItself())
+            {
+                connection.disconnect();
+            }
         }
 
         return false;
