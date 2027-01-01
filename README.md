@@ -38,7 +38,7 @@ String sendMessage()
 {
     JsonDocument doc;
     doc["message"] = "Hello from HyphenConnect";
-    doc["id"] = DEVICE_PUBLIC_ID;
+    doc["id"] = hyphen::own::text("id");
     String send;
     serializeJson(doc, send);
     return send;
@@ -146,6 +146,31 @@ Until the connection is back, `isConnected()` and `ready()` are false, and `publ
 `disconnect()` and `connectionOff()` don't wait for an attempt that is under way either. The radio goes off when that attempt is over.
 
 On a cellular connection the regular check of the internet path (`CELLULAR_TEST_INTERVAL_MS`) still runs inside `hyphen.loop()`, because the modem can only do one thing at a time. When the path is dead, that single check can take more than a minute. The repair after it runs in the background.
+
+### One Firmware for Many Boards
+
+What belongs to one board (its id, certificates, broker, WiFi, APN, SIM PIN) doesn't have to be inside the firmware. HyphenConnect can keep it in a record at the end of the file area, the partition of the type `spiffs`. The record is written twice, each copy with a checksum, and a damaged copy is repaired from the good one. It stays when the firmware is updated.
+
+```cpp
+void setup()
+{
+    while (!hyphen.setup(LOG_LEVEL_VERBOSE, "1.0.0"))
+        ;
+    // writes what is built in into the record, or repairs the record
+    hyphen::own::Settings::get().keep();
+}
+```
+
+- **A firmware for one board** has its values inside, as before, from the macros below and the files in `src/certs`. Without `keep()` nothing changes for you. With it, the values are copied into the record once, and again when a firmware with other values arrives.
+- **A firmware for all boards** is built without `DEVICE_PUBLIC_ID` and without the certificates. It finds its values in the record.
+
+`hyphen::own::text("id")` and `hyphen::own::number("port")` give you the value that counts. The names, and how to add your own, are in `include/OwnSettings.h`. The format of the record is in `include/OwnRecord.h`, for a tool that writes it over USB.
+
+Good to know:
+
+- `keep()` uses the last 32 KB of the file area. Don't call it when your own software keeps files there.
+- After an update over the air, call it only when the new firmware is there to stay. The one it might be rolled back to may need the record as it was.
+- The record isn't encrypted, just as the certificates inside a firmware aren't. Whoever has the board in hand can read it.
 
 ### Available Macros
 

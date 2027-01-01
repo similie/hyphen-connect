@@ -117,7 +117,11 @@ bool WiFiConnection::isConnected()
 // Power on WiFi
 bool WiFiConnection::on()
 {
-#if defined(HYPHEN_WIFI_AP_ENABLE) && HYPHEN_WIFI_AP_ENABLE == 1
+    if (!hyphen::own::number("ap"))
+    {
+        WiFi.mode(WIFI_STA);
+        return true;
+    }
     // AP + STA so we can host camera LAN while also using WiFi backhaul
     WiFi.mode(WIFI_AP_STA);
 
@@ -147,12 +151,8 @@ bool WiFiConnection::on()
 #endif
 
 #ifndef HYPHEN_WIFI_AP_SSID
-#define HYPHEN_WIFI_AP_SSID String("Hyphen-") + DEVICE_PUBLIC_ID
+#define HYPHEN_WIFI_AP_SSID String("Hyphen-") + hyphen::own::text("id")
 #endif
-#ifndef HYPHEN_WIFI_AP_PASS
-#define HYPHEN_WIFI_AP_PASS "hyphen1234"
-#endif
-
 #ifndef HYPHEN_HIDE_WIFI_AP
 #define HYPHEN_HIDE_WIFI_AP 0
 #endif
@@ -167,7 +167,7 @@ bool WiFiConnection::on()
     WiFi.softAPConfig(apIP, apGW, apMask);
     String ssidValue = HYPHEN_WIFI_AP_SSID;
     const char *ssid = ssidValue.c_str();
-    const char *pass = HYPHEN_WIFI_AP_PASS;
+    const char *pass = hyphen::own::text("ap_pass");
 
     int ch =
 #ifdef HYPHEN_WIFI_AP_CHANNEL
@@ -191,10 +191,6 @@ bool WiFiConnection::on()
                ok ? "OK" : "FAIL",
                ssid,
                WiFi.softAPIP().toString().c_str());
-#else
-    // Default legacy behavior
-    WiFi.mode(WIFI_STA);
-#endif
     return true;
 }
 

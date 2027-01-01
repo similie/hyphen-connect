@@ -38,7 +38,9 @@ bool FileManager::start()
         return true;
     }
 
-    if (!SPIFFS.begin(true))
+    // Never format it: there is nothing to read in an empty one, and the record of
+    // this board (OwnRecord.h) lies at its end.
+    if (!SPIFFS.begin(false))
     {
         Log.errorln("Failed to initialize SPIFFS");
         return false;

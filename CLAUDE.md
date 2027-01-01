@@ -88,8 +88,16 @@ Both paths call the same `manager`/`connection`/`processor` methods — only *wh
 ### TLS / certificates (mutual TLS)
 
 Two ways to supply the client cert, CA, and private key:
-1. **Embedded at build time** (default): `platformio.ini` `board_build.embed_txtfiles` embeds `src/certs/{root-ca,device-cert,private-key}.pem`. The linker exposes them as `_binary_src_certs_*_pem_start/end` symbols, consumed in `SecureMQTTProcessor.h`. **To rotate certs, replace those three PEM files** (gitignored).
+1. **Embedded at build time** (default): `platformio.ini` `board_build.embed_txtfiles` embeds `src/certs/{root-ca,device-cert,private-key}.pem`. The linker exposes them as `_binary_src_certs_*_pem_start/end` symbols, consumed in `src/OwnSettings.cpp` only (weak: a firmware for all boards is built without them). **To rotate certs, replace those three PEM files** (gitignored).
 2. **From SPIFFS** at runtime via `FileManager`, using paths from `MQTT_*_CERTIFICATE_NAME` macros — requires `pio run -t uploadfs`.
+
+### Values of one board: `hyphen::own` (`include/OwnSettings.h`, `include/OwnRecord.h`)
+
+Id, broker, topics, certificates, WiFi, APN, SIM PIN and access point come from `hyphen::own::text("…")` / `number("…")`, **never from the macros directly**: the macros are only what is built in, and a firmware for all boards has them empty. `OwnRecord.h` is the pure, host-tested part (format, two copies, power cuts; `test/native/test_own_record`). `OwnSettings.cpp` is the only place that touches the partition.
+
+- `Settings::get()` is first called from constructors, before `setup()` and before PSRAM is there. Reading flash works then; logging and writing don't belong there.
+- The format is also written by Hyphen Command Center. Only ever add names.
+- `FileManager` must not format the file area: the record lies at its end.
 
 ### PSRAM for TLS
 

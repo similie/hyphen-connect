@@ -7,6 +7,7 @@
 #include <array>
 #include "Ticker.h"
 #include "managers/CoreDelay.h"
+#include "OwnSettings.h"
 #ifndef REGISTRATION_WAIT_TIME_IN_SECONDS
 #define REGISTRATION_WAIT_TIME_IN_SECONDS 20
 #endif
@@ -111,7 +112,8 @@ public:
 private:
     Ticker tick;
     Ticker tock;
-    const String deviceId = String(DEVICE_PUBLIC_ID);
+    const String deviceId = String(hyphen::own::text("id"));
+    const String base = String(hyphen::own::text("topics"));
     String softwareVersion;
     bool readySend = false;
     bool checkReady = false;
@@ -141,11 +143,11 @@ private:
     static void registrationCallback(SubscriptionManager *instance);
     Processor &processor;
 
-    String registrationTopic = String(MQTT_TOPIC_BASE) + "Post/Register/" + deviceId;
-    String functionTopic = String(MQTT_TOPIC_BASE) + "Post/Function/" + deviceId + "/#";
-    String functionResultsTopic = String(MQTT_TOPIC_BASE) + "Post/Function/Result/" + deviceId;
-    String variableTopic = String(MQTT_TOPIC_BASE) + "Post/Variable/" + deviceId + "/#";
-    String variableResultsTopic = String(MQTT_TOPIC_BASE) + "Post/Variable/Result/" + deviceId;
+    String registrationTopic = base + "Post/Register/" + deviceId;
+    String functionTopic = base + "Post/Function/" + deviceId + "/#";
+    String functionResultsTopic = base + "Post/Function/Result/" + deviceId;
+    String variableTopic = base + "Post/Variable/" + deviceId + "/#";
+    String variableResultsTopic = base + "Post/Variable/Result/" + deviceId;
 };
 
 #endif

@@ -69,9 +69,8 @@ bool SecureMQTTProcessor::attachServer()
         return false;
     }
 #endif
-    // sslClient.validate(MQTT_IOT_ENDPOINT, MQTT_IOT_PORT);
     mqttClient
-        .setServer(MQTT_IOT_ENDPOINT, MQTT_IOT_PORT)
+        .setServer(hyphen::own::text("broker"), (uint16_t)hyphen::own::number("port"))
 #ifndef INSECURE_MQTT
         .setClient(watched.watch(*secureClient))
 #else
@@ -216,25 +215,18 @@ bool SecureMQTTProcessor::loadCertificates()
     {
         return attachCertificates();
     }
-    size_t ca_len = _binary_src_certs_root_ca_pem_end - _binary_src_certs_root_ca_pem_start;
-    size_t crt_len = _binary_src_certs_device_cert_pem_end - _binary_src_certs_device_cert_pem_start;
-    size_t key_len = _binary_src_certs_private_key_pem_end - _binary_src_certs_private_key_pem_start;
+    const hyphen::own::Settings &own = hyphen::own::Settings::get();
+    certificates[CA] = own.text("ca", &certificateLengths[CA]);
+    certificates[DeviceCertificate] = own.text("cert", &certificateLengths[DeviceCertificate]);
+    certificates[DevicePrivateKey] = own.text("key", &certificateLengths[DevicePrivateKey]);
 
-    Log.noticeln("DEBUG: embedded lengths – ca=%u crt=%u key=%u",
-                 (unsigned)ca_len, (unsigned)crt_len, (unsigned)key_len);
+    Log.noticeln("DEBUG: certificate lengths – ca=%u crt=%u key=%u", (unsigned)certificateLengths[CA],
+                 (unsigned)certificateLengths[DeviceCertificate], (unsigned)certificateLengths[DevicePrivateKey]);
 
-    if (ca_len && crt_len && key_len)
+    if (certificateLengths[CA] && certificateLengths[DeviceCertificate] && certificateLengths[DevicePrivateKey])
     {
-        certificates[CA] = (const char *)_binary_src_certs_root_ca_pem_start;
-        certificates[DeviceCertificate] = (const char *)_binary_src_certs_device_cert_pem_start;
-        certificates[DevicePrivateKey] = (const char *)_binary_src_certs_private_key_pem_start;
-
-        certificateLengths[CA] = ca_len;
-        certificateLengths[DeviceCertificate] = crt_len;
-        certificateLengths[DevicePrivateKey] = key_len;
-
         certsCached = true;
-        Log.noticeln("✅ Loaded embedded certificates from flash.");
+        Log.noticeln("✅ Loaded the certificates, from: %s", own.source());
         return attachCertificates();
     }
 

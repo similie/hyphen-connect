@@ -14,18 +14,20 @@ HyphenConnect::HyphenConnect(ConnectionType mode)
 
 void HyphenConnect::staMode()
 {
-#if defined(HYPHEN_WIFI_AP_ENABLE) && HYPHEN_WIFI_AP_ENABLE == 1
-    WiFiConnection &wifi = (WiFiConnection &)connection.getConnection(ConnectionClass::WIFI);
-    wifi.on();
-#endif
+    if (hyphen::own::number("ap"))
+    {
+        WiFiConnection &wifi = (WiFiConnection &)connection.getConnection(ConnectionClass::WIFI);
+        wifi.on();
+    }
 }
 
 void HyphenConnect::staModeOff()
 {
-#if defined(HYPHEN_WIFI_AP_ENABLE) && HYPHEN_WIFI_AP_ENABLE == 1
-    WiFiConnection &wifi = (WiFiConnection &)connection.getConnection(ConnectionClass::WIFI);
-    wifi.off();
-#endif
+    if (hyphen::own::number("ap"))
+    {
+        WiFiConnection &wifi = (WiFiConnection &)connection.getConnection(ConnectionClass::WIFI);
+        wifi.off();
+    }
 }
 
 bool HyphenConnect::connectionOn()

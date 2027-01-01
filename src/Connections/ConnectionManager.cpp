@@ -53,11 +53,11 @@ void ConnectionManager::setCellular()
 
 void ConnectionManager::setWiFi()
 {
-    // DEFAULT_WIFI_SSID/PASS are string literals, so the pointers are always
-    // truthy; check for a non-empty value to decide whether seed creds exist.
-    if (DEFAULT_WIFI_SSID[0] != '\0' && DEFAULT_WIFI_PASS[0] != '\0')
+    const char *ssid = hyphen::own::text("wifi_ssid");
+    const char *password = hyphen::own::text("wifi_pass");
+    if (ssid[0] != '\0' && password[0] != '\0')
     {
-        connections.push_back(make_unique<WiFiConnection>(DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASS));
+        connections.push_back(make_unique<WiFiConnection>(ssid, password));
     }
     else
     {

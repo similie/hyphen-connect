@@ -7,26 +7,8 @@
 #include "Managers.h"
 #include "Connections.h"
 #include "Processors.h"
-
-#ifndef CELLULAR_APN
-#define CELLULAR_APN "similie" // Your APN
-#endif
-
-#ifndef GSM_SIM_PIN
-#define GSM_SIM_PIN "" // if you use a sim pin
-#endif
-
-#ifndef MQTT_IOT_ENDPOINT
-#define MQTT_IOT_ENDPOINT "" // your endpoint
-#endif
-
-#ifndef MQTT_IOT_PORT
-#define MQTT_IOT_PORT 8883 //
-#endif
-
-#ifndef DEVICE_PUBLIC_ID
-#define DEVICE_PUBLIC_ID "" // this is a unique id for the device
-#endif
+// The id, the broker, the WiFi and so on of this board
+#include "OwnSettings.h"
 
 #ifndef TINY_GSM_MODEM_SIM7600
 #define TINY_GSM_MODEM_SIM7600
@@ -58,18 +40,6 @@
 
 #ifndef CELLULAR_IND_PIN
 #define CELLULAR_IND_PIN 36
-#endif
-
-#ifndef DEFAULT_WIFI_SSID
-#define DEFAULT_WIFI_SSID "" // your wifi ssid
-#endif
-
-#ifndef DEFAULT_WIFI_PASS
-#define DEFAULT_WIFI_PASS "" // your wifi password. Keep safe
-#endif
-
-#ifndef MQTT_TOPIC_BASE
-#define MQTT_TOPIC_BASE "HY/" // the base topic for the mqtt messages. This is used to filter messages
 #endif
 
 #include <functional>

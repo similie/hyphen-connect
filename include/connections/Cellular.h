@@ -1,6 +1,7 @@
 
 #include <Ticker.h>
 #include "connections/Connection.h"
+#include "OwnSettings.h"
 #define SerialMon Serial
 #define SerialAT Serial1
 #include <TinyGsmClient.h>
@@ -19,10 +20,6 @@
 
 #ifndef NETWORK_MODE
 NETWORK_MODE 2
-#endif
-
-#ifndef GSM_SIM_PIN
-#define GSM_SIM_PIN ""
 #endif
 
 #ifndef CELLULAR_TEST_URL
@@ -282,7 +279,7 @@ private:
 #ifdef DUMP_AT_COMMANDS
     StreamDebugger debugger;
 #endif
-    String simPin = String(GSM_SIM_PIN);
+    String simPin = String(hyphen::own::text("sim_pin"));
     TinyGsmClient gsmClient;
     CellularSecureClient sslClient;
     TinyGsmClient secondaryGsmClient;
@@ -292,7 +289,7 @@ private:
     Ticker tick;
     SimType activeSim;
     bool connected;
-    String apn = String(CELLULAR_APN);
+    String apn = String(hyphen::own::text("apn"));
     void setClient();
     const char *gprsUser = "";
     const char *gprsPass = "";

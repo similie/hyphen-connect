@@ -4,6 +4,7 @@
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
 #include "WiFiNetworks.h"
+#include "OwnSettings.h"
 #include "connections/Connection.h"
 /**
  * @brief Concrete SecureClient using ESP32's WiFiClientSecure

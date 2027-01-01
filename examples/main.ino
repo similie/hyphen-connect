@@ -9,7 +9,7 @@ String sendMessage()
 {
     JsonDocument doc;
     doc["message"] = "Hello from HyphenConnect";
-    doc["id"] = DEVICE_PUBLIC_ID;
+    doc["id"] = hyphen::own::text("id");
     String send;
     serializeJson(doc, send);
     return send;
