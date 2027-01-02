@@ -801,6 +801,10 @@ bool Cellular::internetPathTest()
 #endif
     ModemHold hold;
     Client &other = getNewClient();
+    if (other.connected())
+    {
+        return true; // somebody uses it just now, a download for example. That says enough
+    }
     const unsigned long started = millis();
     const bool there = other.connect(host, port);
     other.stop();
