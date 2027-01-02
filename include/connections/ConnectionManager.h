@@ -27,6 +27,8 @@ private:
     // The background task changes it while the main loop may ask something. The
     // connections themselves live as long as the manager, so a copy stays good.
     Connection *volatile currentConnection;
+    // A modem that still runs from before a restart, on a board that only uses WiFi now.
+    std::unique_ptr<Connection> leftOver;
     bool reconnect();
     bool attemptConnection(Connection &conn);
     void setWiFi();

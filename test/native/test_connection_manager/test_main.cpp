@@ -154,6 +154,39 @@ void test_recovering_without_a_connection() {
   mgr.keepTrying(false);
 }
 
+// After a restart a modem can still run from before, while the board is on WiFi.
+void test_the_others_hear_that_nobody_needs_them() {
+  auto wifi = std::make_unique<FakeConnection>(ConnectionClass::WIFI);
+  auto cell = std::make_unique<FakeConnection>(ConnectionClass::CELLULAR);
+  FakeConnection* pWifi = wifi.get();
+  FakeConnection* pCell = cell.get();
+
+  ConnectionManager mgr(makeList(std::move(wifi), std::move(cell)),
+                        ConnectionType::WIFI_PREFERRED);
+
+  TEST_ASSERT_TRUE(mgr.init());
+  TEST_ASSERT_EQUAL_INT(1, (int)pCell->events.size());
+  TEST_ASSERT_EQUAL_STRING("not needed", pCell->events[0].c_str());
+  TEST_ASSERT_EQUAL_INT(1, (int)pWifi->events.size());
+  TEST_ASSERT_EQUAL_STRING("init:true", pWifi->events[0].c_str());
+}
+
+void test_nobody_hears_it_while_nothing_is_online() {
+  auto wifi = std::make_unique<FakeConnection>(ConnectionClass::WIFI);
+  auto cell = std::make_unique<FakeConnection>(ConnectionClass::CELLULAR);
+  FakeConnection* pCell = cell.get();
+  wifi->defaultInit = false;
+
+  ConnectionManager mgr(makeList(std::move(wifi), std::move(cell)),
+                        ConnectionType::WIFI_PREFERRED);
+
+  TEST_ASSERT_TRUE(mgr.init());
+  TEST_ASSERT_EQUAL_INT((int)ConnectionClass::CELLULAR, (int)mgr.getClass());
+  for (const auto& event : pCell->events) {
+    TEST_ASSERT_TRUE(event != "not needed");
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_failover_skips_dead_connection_and_selects_next);
@@ -165,5 +198,7 @@ int main(int, char**) {
   RUN_TEST(test_recovering_comes_before_switching_off);
   RUN_TEST(test_with_another_connection_recovering_is_short);
   RUN_TEST(test_recovering_without_a_connection);
+  RUN_TEST(test_the_others_hear_that_nobody_needs_them);
+  RUN_TEST(test_nobody_hears_it_while_nothing_is_online);
   return UNITY_END();
 }

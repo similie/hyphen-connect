@@ -22,6 +22,10 @@ ConnectionManager::ConnectionManager(ConnectionType type)
         break;
     case ConnectionType::WIFI_ONLY:
         setWiFi();
+        if (Cellular::leftOn())
+        {
+            leftOver = make_unique<Cellular>();
+        }
         break;
     case ConnectionType::CELLULAR_ONLY:
         setCellular();
@@ -72,6 +76,13 @@ bool ConnectionManager::attemptConnection(Connection &conn)
     if (conn.init() && conn.isConnected())
     {
         currentConnection = &conn;
+        for (auto &other : connections)
+        {
+            if (other.get() != &conn)
+            {
+                other->notNeeded();
+            }
+        }
         return true;
     }
     return false;
@@ -82,6 +93,10 @@ bool ConnectionManager::init()
     Log.noticeln("Initializing connections...");
     // Initialize all connections
     currentConnection = nullptr;
+    if (leftOver)
+    {
+        leftOver->notNeeded();
+    }
     return connect();
 }
 

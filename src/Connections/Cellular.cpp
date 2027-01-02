@@ -204,6 +204,16 @@ void CellularClient::stop()
 }
 #endif
 
+// Says over a restart that it was this library that switched the supply on, and not
+// something else on that pin. After a loss of power it can hold anything.
+static RTC_NOINIT_ATTR uint32_t switchedOn;
+static const uint32_t SWITCHED_ON = 0x51A7600E;
+
+bool Cellular::leftOn()
+{
+    return switchedOn == SWITCHED_ON && digitalRead(CELLULAR_POWER_PIN) == HIGH;
+}
+
 Cellular::Cellular()
 #ifdef DUMP_AT_COMMANDS
     : debugger(SerialAT, SerialMon), line(debugger), modem(line), gsmClient(modem, 0, line), secondaryGsmClient(modem, 1, line)
@@ -213,6 +223,7 @@ Cellular::Cellular()
 {
     activeSim = SimType::SIM7600;
     connected = false;
+    fromBefore = leftOn();
     pinMode(CELLULAR_POWER_PIN, OUTPUT);
     pinMode(CELLULAR_POWER_PIN_AUX, OUTPUT);
     digitalWrite(CELLULAR_POWER_PIN_AUX, LOW); // HIGH presses the modem's power key
@@ -428,6 +439,7 @@ void Cellular::setupPower()
 {
     digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
     digitalWrite(CELLULAR_POWER_PIN, HIGH);
+    switchedOn = SWITCHED_ON;
     coreDelay(300);
     // this is the action for the SIM7600, other sims may have different power requirements
     digitalWrite(CELLULAR_POWER_PIN_AUX, HIGH);
@@ -447,11 +459,18 @@ bool Cellular::powerUp(uint32_t waitMs)
     {
         return false; // a modem that hangs has to lose all its power first
     }
+    setupPower();
+    openLine();
+    return true;
+}
+
+// From here on the modem is ours. Whether it answers is another question.
+void Cellular::openLine()
+{
     tick.detach();
 #if CELLULAR_IND_PIN >= 0
     pinMode(CELLULAR_IND_PIN, INPUT);
 #endif
-    setupPower();
     SerialAT.end(); // or the size of the buffer can't be changed
     SerialAT.setRxBufferSize(CELLULAR_UART_BUFFER);
     SerialAT.begin(UART_BAUD, SERIAL_8N1, CELLULAR_PIN_RX, CELLULAR_PIN_TX);
@@ -460,9 +479,9 @@ bool Cellular::powerUp(uint32_t waitMs)
     line.setTimeout(150);
     line.wire.setTimeout(150);
     awake = false;
+    fromBefore = false;
     heardAt = millis();
     powerOn = true;
-    return true;
 }
 
 bool Cellular::answers()
@@ -489,6 +508,13 @@ bool Cellular::waitUntilAwake()
     return false;
 }
 
+void Cellular::cutPower()
+{
+    digitalWrite(CELLULAR_POWER_PIN, LOW);
+    digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
+    switchedOn = 0;
+}
+
 // The supply goes when the modem has finished, and not before: it writes to its memory
 // while it switches off. Called by a timer, so that nobody has to wait for it.
 void Cellular::finishShutdown()
@@ -504,8 +530,7 @@ void Cellular::finishShutdown()
 #endif
     if (off)
     {
-        digitalWrite(CELLULAR_POWER_PIN, LOW);
-        digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
+        cutPower();
         cutAt = millis();
         powerOn = false;
         closing = false;
@@ -594,10 +619,14 @@ bool Cellular::off()
     {
         return true;
     }
+    if (fromBefore)
+    {
+        openLine();
+        awake = answers();
+    }
     if (!powerOn)
     {
-        digitalWrite(CELLULAR_POWER_PIN, LOW);
-        digitalWrite(CELLULAR_POWER_PIN_AUX, LOW);
+        cutPower();
         return true;
     }
     bool polite = false;
@@ -622,6 +651,17 @@ bool Cellular::off()
     }
     Log.infoln("[diag] cellular switched off, it %s", polite ? "answered" : "was silent");
     return true;
+}
+
+// Without this it would stay in the network, and use power, for as long as WiFi works.
+void Cellular::notNeeded()
+{
+    ModemHold hold;
+    if (fromBefore)
+    {
+        Log.noticeln("The modem still runs from before the restart. Switching it off.");
+        off();
+    }
 }
 
 bool Cellular::reload()

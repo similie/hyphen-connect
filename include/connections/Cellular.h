@@ -367,6 +367,10 @@ public:
     bool looksAfterItself() override { return true; }
     void serverReached() override;
     void keepTrying(bool on) override { trying = on; }
+    void notNeeded() override;
+    // Whether the modem still runs from before. A restart of the chip leaves its pins as
+    // they are, so the supply stays on. After a loss of power it is always off.
+    static bool leftOn();
     TinyGsm &getModem();
     Client &getClient() override;
     SecureClient &secureClient() override;
@@ -423,6 +427,9 @@ private:
     void setClient();
     const char *gprsUser = "";
     const char *gprsPass = "";
+    void openLine();
+    void cutPower();
+    volatile bool fromBefore = false; // it runs since before the last restart, and nobody asked for it
     volatile bool powerOn = false; // the supply is on
     volatile bool awake = false;   // and it has answered since
     volatile bool trying = true;   // false: whoever waits for a network stops waiting

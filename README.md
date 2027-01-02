@@ -159,6 +159,9 @@ From no power to a connection with the broker takes about half a minute, 17 seco
 
 If it doesn't connect, set the log level to `LOG_LEVEL_NOTICE` and look for the lines with `[diag]`. `DUMP_AT_COMMANDS` shows everything that is said to the modem.
 
+A restart of the chip doesn't switch the modem off, because the pins stay as they are. When the board then goes online
+over WiFi, the library switches the modem off by itself. That takes about 10 seconds.
+
 ### Location
 
 ```cpp

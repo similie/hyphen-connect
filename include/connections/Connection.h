@@ -91,6 +91,8 @@ public:
     virtual bool reachable() { return maintain(); }
     // False: nobody waits for the connection any more, so stop waiting for a network.
     virtual void keepTrying(bool) {}
+    // Another connection is in use. Whatever still runs from before a restart can go off.
+    virtual void notNeeded() {}
     // Default returns self; concrete transports override. Defining this inline
     // (rather than leaving it as an undefined key function) ensures the vtable
     // for Connection is always emitted — clang otherwise drops it.

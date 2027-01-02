@@ -69,6 +69,7 @@ class FakeConnection : public Connection {
     events.emplace_back(defaultRecover ? "recover:true" : "recover:false");
     return defaultRecover;
   }
+  void notNeeded() override { events.emplace_back("not needed"); }
   void keepTrying(bool on) override { events.emplace_back(on ? "try" : "give up"); }
   void restore() override {}
   bool powerSave(bool) override { return true; }
