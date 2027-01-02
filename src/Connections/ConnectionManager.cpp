@@ -343,6 +343,11 @@ GPSData ConnectionManager::getLocation()
     Cellular *modem = cellular();
     return modem ? modem->getGPSData() : GPSData{};
 }
+bool ConnectionManager::stopLocation()
+{
+    Cellular *modem = cellular();
+    return !modem || modem->stopGPS();
+}
 bool ConnectionManager::updateApn(const char *apn)
 {
     Cellular *modem = cellular();

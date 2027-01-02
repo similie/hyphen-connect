@@ -377,6 +377,7 @@ public:
     // much longer behind a window.
     bool enableGPS();
     bool disableGPS();
+    bool stopGPS();
     bool getCellularTime(struct tm &);
     // Switches GPS on if it is off, and says what it knows now. Never waits for it.
     GPSData getGPSData();

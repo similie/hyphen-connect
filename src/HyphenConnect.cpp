@@ -120,6 +120,11 @@ GPSData HyphenConnect::getLocation()
     return connection.getLocation();
 }
 
+bool HyphenConnect::stopLocation()
+{
+    return connection.stopLocation();
+}
+
 void HyphenConnect::loop()
 {
 

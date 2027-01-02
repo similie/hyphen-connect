@@ -65,6 +65,7 @@ public:
     // Cellular/WiFi-specific helpers depend on the concrete transport types
     // (GPSData, Cellular&, WiFiConnection&) and are excluded from the host build.
     GPSData getLocation();
+    bool stopLocation();
     Connection &getConnection(ConnectionClass);
     // nullptr when this board was told to use WiFi only
     Cellular *cellular();

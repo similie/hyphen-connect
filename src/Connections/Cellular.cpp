@@ -387,7 +387,8 @@ GPSData Cellular::getGPSData()
     powerUp(ASK_WAIT_MS); // on WiFi the modem is off. It answers in about 17 seconds
     if (!enableGPS())
     {
-        if (!inUse && powerOn && !closing && millis() - heardAt > MODEM_READY_TIMEOUT_MS)
+        ModemHold hold(ASK_WAIT_MS);
+        if (hold && !inUse && powerOn && !closing && millis() - heardAt > MODEM_READY_TIMEOUT_MS)
         {
             Log.warningln("[diag] the modem is silent, switching it off and on for GPS");
             off();
@@ -571,7 +572,10 @@ bool Cellular::setFunctionality(int func)
 // Turn on the modem
 bool Cellular::on()
 {
-    inUse = true;
+    {
+        ModemHold hold; // or stopGPS could switch it off as one that nobody uses
+        inUse = true;
+    }
     waitForShutdown();
     powerUp();
     if (awake && !answers())
@@ -1061,7 +1065,35 @@ bool Cellular::enableGPS()
 bool Cellular::disableGPS()
 {
     ModemHold hold(5000);
-    return !powerOn || closing || (hold && modem.disableGPS());
+    if (!powerOn || closing)
+    {
+        return true;
+    }
+    String answer;
+    if (!hold || !ask("+CGPS?", answer))
+    {
+        return false;
+    }
+    return answer.indexOf("+CGPS: 0") >= 0 || modem.disableGPS(); // off twice is an error
+}
+
+/**
+ * @brief Switches GPS off again, and the modem too when it was only on for that
+ *
+ * @return false when somebody else is talking to the modem. Then try again later.
+ */
+bool Cellular::stopGPS()
+{
+    ModemHold hold(ASK_WAIT_MS);
+    if (!hold)
+    {
+        return false;
+    }
+    if (!powerOn || closing)
+    {
+        return true;
+    }
+    return inUse ? disableGPS() : off();
 }
 
 // Set up the network mode for LTE/GSM

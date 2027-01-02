@@ -103,6 +103,7 @@ public:
     SubscriptionManager &getSubscriptionManager();
     ConnectionManager &getConnectionManager();
     GPSData getLocation();
+    bool stopLocation();
     // accessors…
     void staMode();
     void staModeOff();

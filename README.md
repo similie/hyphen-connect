@@ -171,6 +171,8 @@ if (here.valid)
 
 The first call switches on the GPS of the modem. No call waits for it: ask again every few seconds or minutes until `valid` is true. It keeps the last place it found, `ageMs` says how old that is.
 
+GPS stays on until you call `hyphen.stopLocation()`. That also switches the modem off when the board is online over WiFi and the modem was only on for GPS. It returns `false` when the modem is busy, then call it again.
+
 It needs its own antenna, in the socket for GNSS or GPS and not in one of the two for the network, and a view of the sky. From cold it then takes about half a minute outside, much longer behind a window, and it may never work indoors. An active antenna needs a modem card that supplies it with power. It doesn't need a network, and on WiFi the modem is switched on for it.
 
 ### One Firmware for Many Boards
